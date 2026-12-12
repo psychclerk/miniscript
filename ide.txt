@@ -1,0 +1,812 @@
+// =========================================================================
+// MiniScript IDE
+//
+//   * Multi-tab editor (Scintilla with MiniScript syntax highlighting,
+//     line numbers, 4-space tabs)
+//   * Function search + navigation panel to the right of the tabs:
+//     lists every `function name(...)` / `name = function(...)` in the
+//     current tab; type in the search box to filter, click or
+//     double-click an entry to jump to its line
+//   * Output window below the tabs: captures stdout AND stderr of the
+//     script you run (live, while it runs), plus a completion banner.
+//     Double-click a line shaped like  path:NNN: error  to jump to
+//     that line in the current tab.
+//   * Run / Stop on the toolbar and Run menu.  The script directory is
+//     resolved from the command line (sys.argv), shown in the status
+//     bar, used as the default folder for Open/Save, and set as the
+//     working directory of scripts you run -- so fileRead("data.txt")
+//     inside a run script resolves next to that script.
+//
+// The IDE itself is a MiniScript program:  python miniscript.py ide.txt
+// =========================================================================
+
+import gui
+
+// --- python interop (all calls are positional-only) -----------------------
+sysMod = pyimport("sys")
+osMod = pyimport("os")
+subprocess = pyimport("subprocess")
+builtins = pyimport("builtins")
+tempfile = pyimport("tempfile")
+
+// =========================================================================
+// 1. SCRIPT DIRECTORY RESOLUTION
+// =========================================================================
+// `python miniscript.py ide.txt other args` -> sys.argv[0] is the
+// interpreter, argv[1] is this script, later args belong to the program.
+// The first non-flag argument that exists on disk is the script file.
+
+scriptPath = ""
+i = 1
+while i <= len(sysMod.argv) - 1
+    a = str(sysMod.argv[i])
+    if a.indexOf("-") != 0 and osMod.path.exists(a) then
+        scriptPath = osMod.path.abspath(a)
+        break
+    end if
+    i = i + 1
+end while
+
+if scriptPath == "" then
+    scriptDir = osMod.getcwd()
+else
+    scriptDir = osMod.path.dirname(scriptPath)
+end if
+
+// =========================================================================
+// 2. SMALL HELPERS
+// =========================================================================
+
+TAB_CH = char(9)
+CR_CH = char(13)
+NL_CH = char(10)
+
+trim = function(s)
+    s = str(s)
+    a = 0
+    b = s.len - 1
+    while a <= b and (s[a] == " " or s[a] == TAB_CH or s[a] == CR_CH)
+        a = a + 1
+    end while
+    while b >= a and (s[b] == " " or s[b] == TAB_CH or s[b] == CR_CH)
+        b = b - 1
+    end while
+    if a > b then
+        return ""
+    end if
+    return s.slice(a, b)
+end function
+
+isLetter = function(c)
+    cl = c.lower()
+    return (cl >= "a" and cl <= "z") or c == "_"
+end function
+
+isDigit = function(c)
+    return c >= "0" and c <= "9"
+end function
+
+// "theName(" -> "theName"; "x y(" -> ""
+identPrefix = function(s)
+    out = ""
+    if s == "" then
+        return ""
+    end if
+    for i in range(0, s.len - 1)
+        c = s[i]
+        if isLetter(c) or (out != "" and isDigit(c)) then
+            out = out + c
+        else
+            break
+        end if
+    end for
+    return out
+end function
+
+// "obj.method" -> "obj.method" if entirely identifier-ish, else ""
+identWhole = function(s)
+    if s == "" then
+        return ""
+    end if
+    for i in range(0, s.len - 1)
+        c = s[i]
+        if not (isLetter(c) or isDigit(c) or c == ".") then
+            return ""
+        end if
+    end for
+    return s
+end function
+
+// Split off the file name / directory from either path separator
+// (no lastIndexOf needed: walk from the end).
+fileNameOf = function(p)
+    p = str(p)
+    b = p.len - 1
+    while b >= 0
+        c = p[b]
+        if c == "/" or c == "\\" then
+            return p.slice(b + 1, p.len - 1)
+        end if
+        b = b - 1
+    end while
+    return p
+end function
+
+dirNameOf = function(p)
+    p = str(p)
+    b = p.len - 1
+    while b >= 0
+        c = p[b]
+        if c == "/" or c == "\\" then
+            return p.slice(0, b - 1)
+        end if
+        b = b - 1
+    end while
+    return ""
+end function
+
+// =========================================================================
+// 3. FUNCTION SCANNER
+// =========================================================================
+// Blank out the contents of "..." strings (handling \\-escapes and ""
+// doubling) and stop at // comments, so `t = "call function foo("` cannot
+// produce a phantom match.
+maskStrings = function(s)
+    out = ""
+    inStr = 0
+    i = 0
+    while i < s.len
+        c = s[i]
+        if inStr == 1 then
+            if c == "\\" then
+                out = out + "  "
+                i = i + 2
+                continue
+            end if
+            if c == "\"" then
+                inStr = 0
+            end if
+            out = out + " "
+            i = i + 1
+            continue
+        end if
+        if c == "\"" then
+            inStr = 1
+            out = out + "\""
+            i = i + 1
+            continue
+        end if
+        if c == "/" and i + 1 < s.len and s[i + 1] == "/" then
+            break   // comment: nothing after this can declare a function
+        end if
+        out = out + c
+        i = i + 1
+    end while
+    return out
+end function
+
+// Recognises:
+//     function name(args)          form 1
+//     name = function(args)        form 2
+//     obj.name = function(args)    form 2 (dotted)
+// Returns a list of {"name": n, "line": oneBasedLine}
+
+scanFunctions = function(text)
+    entries = []
+    lines = text.split(NL_CH)
+    for i in range(0, lines.len - 1)
+        raw = lines[i]
+        if raw.indexOf("\"") != null or raw.indexOf("//") != null then
+            t = trim(maskStrings(raw))
+        else
+            t = trim(raw)
+        end if
+        if t == "" then
+            continue
+        end if
+        fi = t.indexOf("function")
+        if fi == null then
+            continue
+        end if
+        if t.len < fi + 9 then
+            continue   // line ends right at the keyword
+        end if
+        lineNo = i + 1
+
+        // form 1: function name(
+        rest = trim(t.slice(fi + 8, t.len - 1))
+        name = identPrefix(rest)
+        if name != "" and rest.slice(name.len, name.len) == "(" then
+            entries.push({"name": name, "line": lineNo})
+            continue
+        end if
+
+        // form 2: name = function(   /   obj.name = function(
+        if fi < 2 then
+            continue
+        end if
+        before = trim(t.slice(0, fi - 1))
+        if before.len >= 1 and before.slice(before.len - 1, before.len - 1) == "=" then
+            if before.len >= 2 and before.slice(before.len - 2, before.len - 2) == "=" then
+                continue   // "== comparison", not an assignment
+            end if
+            lhs = trim(before.slice(0, before.len - 2))
+            name = identWhole(lhs)
+            if name != "" then
+                entries.push({"name": name, "line": lineNo})
+            end if
+        end if
+    end for
+    return entries
+end function
+
+// =========================================================================
+// 4. GLOBAL STATE
+// =========================================================================
+
+app = null
+f = null
+nb = null
+tb = null
+sb = null
+tabs = []
+
+// function nav panel
+searchBox = null
+funcList = null
+navEntries = []
+funcDirty = 1
+lastFuncScan = 0
+
+// output / run
+outEd = null
+followBox = null
+btnStopTool = null
+btnRunTool = null
+child = null
+runLog = null
+outPos = 0
+runStart = 0
+runLabel = ""
+interpPath = ""   // resolved once on first run, before any chdir
+
+tmpDir = tempfile.gettempdir()
+outPath = osMod.path.join(tmpDir, "miniscript_ide_run.log")
+
+// =========================================================================
+// 5. TAB / STATUS HELPERS
+// =========================================================================
+
+getLineCol = function(txt)
+    pos = txt.getInsertionPoint()
+    if pos <= 0 then
+        return {"line": 1, "col": 1}
+    end if
+    head = txt.getRange(0, pos)
+    parts = head.split(NL_CH)
+    line = parts.len
+    col = parts[line - 1].len + 1
+    return {"line": line, "col": col}
+end function
+
+getCurrentTab = function()
+    idx = nb.getSelection()
+    if idx != null and idx >= 0 and idx < tabs.len then
+        return tabs[idx]
+    end if
+    return null
+end function
+
+updateTabTitle = function(tab)
+    title = tab.title
+    idx = tabs.indexOf(tab)
+    if idx == null or idx < 0 then
+        return
+    end if
+    hasStar = title.indexOf(" *") == title.len - 2 and title.len >= 2
+    if tab.modified == 1 and not hasStar then
+        nb.setPageTitle(idx, title + " *")
+    else if tab.modified == 0 and hasStar then
+        nb.setPageTitle(idx, title.slice(0, title.len - 3))
+    end if
+end function
+
+updateStatusBar = function()
+    tab = getCurrentTab()
+    if tab == null then
+        sb.setText("Ready | Tabs: " + tabs.len, 0)
+        return
+    end if
+    lc = getLineCol(tab.editor)
+    modFlag = ""
+    if tab.modified == 1 then
+        modFlag = " | Modified"
+    end if
+    sb.setText("Ln " + lc.line + ", Col " + lc.col + modFlag + " | Tab " + (nb.getSelection() + 1) + " of " + tabs.len, 0)
+end function
+
+showDir = function()
+    sb.setText("Dir: " + scriptDir, 1)
+end function
+
+// =========================================================================
+// 6. FUNCTION NAV PANEL
+// =========================================================================
+
+rebuildFuncList = function()
+    globals.funcDirty = 0
+    globals.lastFuncScan = time()
+    globals.navEntries = []
+    funcList.clear()
+    tab = getCurrentTab()
+    if tab == null then
+        return
+    end if
+    entries = scanFunctions(tab.editor.getValue())
+    q = trim(searchBox.getValue()).lower()
+    for e in entries
+        if q == "" or str(e.name).lower().indexOf(q) != null then
+            navEntries.push(e)
+            funcList.appendItem(e.name + "   :" + e.line)
+        end if
+    end for
+end function
+
+jumpToFunction = function()
+    idx = funcList.getSelection()
+    if idx == null then
+        return
+    end if
+    if idx < 0 or idx >= navEntries.len then
+        return
+    end if
+    e = navEntries[idx]
+    tab = getCurrentTab()
+    if tab == null then
+        return
+    end if
+    tab.editor.gotoLine(e.line - 1)   // Scintilla lines are 0-based
+    tab.editor.focus()
+end function
+
+onSearchChange = function()
+    rebuildFuncList()
+end function
+
+// =========================================================================
+// 7. OUTPUT PANE
+// =========================================================================
+
+appendOut = function(s)
+    outEd.setReadOnly(0)
+    outEd.appendText(str(s))
+    outEd.setReadOnly(1)
+    if followBox.getValue() == 1 then
+        outEd.gotoLine(outEd.getLineCount() - 1)
+    end if
+end function
+
+clearOut = function()
+    outEd.setReadOnly(0)
+    outEd.clearAll()
+    outEd.setReadOnly(1)
+end function
+
+// Double-click a "path:NNN: error" line in the output to jump to line NNN.
+onOutputJump = function()
+    pos = outEd.getInsertionPoint()
+    if pos == null or pos <= 0 then
+        return
+    end if
+    head = outEd.getRange(0, pos)
+    parts = head.split(NL_CH)
+    lineText = parts[parts.len - 1]
+    c1 = lineText.indexOf(":")
+    if c1 == null then
+        return
+    end if
+    rest = lineText.slice(c1 + 1, lineText.len - 1)
+    digits = ""
+    for i in range(0, rest.len - 1)
+        c = rest[i]
+        if isDigit(c) then
+            digits = digits + c
+        else
+            break
+        end if
+    end for
+    if digits == "" then
+        return
+    end if
+    tab = getCurrentTab()
+    if tab == null then
+        return
+    end if
+    tab.editor.gotoLine(val(digits) - 1)
+    tab.editor.focus()
+end function
+
+// =========================================================================
+// 8. RUN / STOP
+// =========================================================================
+
+resolveInterpreter = function()
+    p = osMod.path.abspath(str(sysMod.argv[0]))
+    if osMod.path.exists(p) then
+        return p
+    end if
+    p = osMod.path.join(scriptDir, "miniscript.py")
+    if osMod.path.exists(p) then
+        return p
+    end if
+    return "miniscript.py"
+end function
+
+// Save the current tab (asking for a path if needed). Returns 1 on success.
+ensureSaved = function()
+    tab = getCurrentTab()
+    if tab == null then
+        gui.messageBox("No tab selected.", "Run")
+        return 0
+    end if
+    if tab.path == "" then
+        path = gui.fileSave(scriptDir, "MiniScript|*.txt;*.ms|All Files|*.*")
+        if path == "" then
+            return 0
+        end if
+        tab.path = path
+        tab.title = fileNameOf(path)
+        nb.setPageTitle(tabs.indexOf(tab), tab.title)
+    end if
+    fileWrite(tab.path, tab.editor.getValue())
+    tab.modified = 0
+    updateTabTitle(tab)
+    updateStatusBar()
+    return 1
+end function
+
+runCurrentScript = function()
+    if child != null then
+        gui.messageBox("A script is already running.", "Run")
+        return
+    end if
+    if ensureSaved() == 0 then
+        return
+    end if
+    tab = getCurrentTab()
+    targetDir = dirNameOf(tab.path)
+    if targetDir == "" then
+        targetDir = scriptDir
+    end if
+    // Resolve the interpreter before the first chdir: argv[0] may be
+    // relative to the original working directory.
+    if interpPath == "" then
+        globals.interpPath = resolveInterpreter()
+    end if
+
+    clearOut()
+    appendOut("== run " + tab.path + " ==" + NL_CH)
+
+    // Run from the script's own directory so relative file access inside
+    // the child resolves next to it (resolution of the script dir).
+    osMod.chdir(targetDir)
+
+    fh = builtins.open(outPath, "w")
+    // Popen positional args: (cmd, bufsize=0 unbuffered, executable, stdin,
+    // stdout=fh, stderr=fh).  -u keeps the child's python output unbuffered
+    // so the output pane updates live.  The child inherits the write handle,
+    // so the parent can close it and poll through a separate read handle.
+    globals.child = subprocess.Popen(
+        [sysMod.executable, "-u", interpPath, tab.path],
+        0, null, null, fh, fh)
+    fh.close()
+    globals.runLog = builtins.open(outPath, "r")
+    globals.outPos = 0
+    globals.runStart = time()
+    globals.runLabel = fileNameOf(tab.path)
+    tb.enableTool(btnRunTool, 0)
+    tb.enableTool(btnStopTool, 1)
+    sb.setText("Running " + runLabel + "...", 1)
+end function
+
+stopScript = function()
+    if child == null then
+        return
+    end if
+    child.kill()
+    sb.setText("Stopping " + runLabel + "...", 1)
+end function
+
+// Poll the running child: stream any new output into the output pane and
+// detect completion.  Called from the app's idle handler.
+pollRun = function()
+    if child == null then
+        return
+    end if
+    runLog.seek(outPos)
+    chunk = runLog.read()
+    if chunk != "" then
+        globals.outPos = outPos + len(chunk)
+        appendOut(chunk)
+        sb.setText("Running " + runLabel + "... " + str(round(time() - runStart, 1)) + "s", 1)
+    end if
+    rc = child.poll()
+    if rc == null then
+        return
+    end if
+    // process exited: drain anything left, close the log, restore toolbar
+    extra = runLog.read()
+    while extra != ""
+        globals.outPos = outPos + len(extra)
+        appendOut(extra)
+        extra = runLog.read()
+    end while
+    runLog.close()
+    globals.runLog = null
+    globals.child = null
+    elapsed = round(time() - runStart, 2)
+    if rc == 0 then
+        appendOut(NL_CH + "== finished OK in " + str(elapsed) + "s ==" + NL_CH)
+    else
+        appendOut(NL_CH + "== finished in " + str(elapsed) + "s with exit code " + str(rc) + " ==" + NL_CH)
+    end if
+    tb.enableTool(btnRunTool, 1)
+    tb.enableTool(btnStopTool, 0)
+    showDir()
+end function
+
+onIdle = function()
+    pollRun()
+    if funcDirty == 1 and time() - lastFuncScan > 0.4 then
+        rebuildFuncList()
+    end if
+end function
+
+// =========================================================================
+// 9. FILE OPS (open / save / new / close)
+// =========================================================================
+
+onTextChange = function()
+    tab = getCurrentTab()
+    if tab == null then
+        return
+    end if
+    if tab.modified == 0 then
+        tab.modified = 1
+        updateTabTitle(tab)
+    end if
+    globals.funcDirty = 1
+    updateStatusBar()
+end function
+
+onCursorMove = function()
+    updateStatusBar()
+end function
+
+onNotebookChange = function()
+    globals.funcDirty = 1
+    updateStatusBar()
+end function
+
+addTab = function(title, content, path)
+    p = gui.panel(nb)
+    sizer = gui.boxSizer("vertical")
+    txt = gui.scintillaEditor(p, content, "miniscript")
+    txt.setLineNumbers(1)
+    txt.setTabWidth(4)
+
+    sizer.add(txt, 1, gui.EXPAND, 4)
+    p.setSizer(sizer)
+    nb.addPage(title, p)
+    nb.setSelection(nb.getPageCount() - 1)
+
+    tabData = {
+        "panel": p,
+        "editor": txt,
+        "path": path,
+        "title": title,
+        "modified": 0
+    }
+    tabs.push(tabData)
+
+    txt.onChange(@onTextChange)
+    txt.bind("keyUp", @onCursorMove)
+    txt.bind("mouseUp", @onCursorMove)
+
+    globals.funcDirty = 1
+    updateStatusBar()
+end function
+
+newFile = function()
+    addTab("Untitled " + (tabs.len + 1), "", "")
+end function
+
+openFile = function()
+    path = gui.fileOpen(scriptDir, "MiniScript|*.txt;*.ms|All Files|*.*")
+    if path != "" then
+        content = fileRead(path)
+        if content == null then
+            content = ""
+        end if
+        addTab(fileNameOf(path), content, path)
+    end if
+end function
+
+saveFileAs = function()
+    tab = getCurrentTab()
+    if tab == null then
+        gui.messageBox("No tab selected.", "Save As")
+        return
+    end if
+    path = gui.fileSave(scriptDir, "MiniScript|*.txt;*.ms|All Files|*.*")
+    if path == "" then
+        return
+    end if
+    tab.path = path
+    tab.title = fileNameOf(path)
+    nb.setPageTitle(tabs.indexOf(tab), tab.title)
+    fileWrite(path, tab.editor.getValue())
+    tab.modified = 0
+    updateTabTitle(tab)
+    updateStatusBar()
+    sb.setText("Saved to " + path, 1)
+end function
+
+saveFile = function()
+    tab = getCurrentTab()
+    if tab == null then
+        gui.messageBox("No tab selected.", "Save")
+        return
+    end if
+    if tab.path == "" then
+        saveFileAs()
+        return
+    end if
+    fileWrite(tab.path, tab.editor.getValue())
+    tab.modified = 0
+    updateTabTitle(tab)
+    updateStatusBar()
+    sb.setText("Saved to " + tab.path, 1)
+end function
+
+closeCurrentTab = function()
+    idx = nb.getSelection()
+    if idx != null and idx >= 0 then
+        nb.removePage(idx)
+        tabs.remove(idx)
+        globals.funcDirty = 1
+        updateStatusBar()
+    end if
+end function
+
+exitApp = function()
+    f.close()
+end function
+
+// =========================================================================
+// 10. WELCOME TAB CONTENT
+// =========================================================================
+
+welcome = "// MiniScript IDE" + NL_CH
+welcome = welcome + "// Right panel: function search + navigation (click to jump)." + NL_CH
+welcome = welcome + "// Bottom pane: program output, errors, and run banner." + NL_CH
+welcome = welcome + "// Run with the toolbar button or Ctrl+R / F5." + NL_CH + NL_CH
+welcome = welcome + "greet = function(name)" + NL_CH
+welcome = welcome + "    return \"hello, \" + name + \"!\"" + NL_CH
+welcome = welcome + "end function" + NL_CH + NL_CH
+welcome = welcome + "function demo" + NL_CH
+welcome = welcome + "    for i in range(0, 4)" + NL_CH
+welcome = welcome + "        print greet(\"world \" + i)" + NL_CH
+welcome = welcome + "    end for" + NL_CH
+welcome = welcome + "    print \"script dir test: fileRead next to this file works\"" + NL_CH
+welcome = welcome + "end function" + NL_CH + NL_CH
+welcome = welcome + "demo" + NL_CH
+welcome = welcome + "print \"done\"" + NL_CH
+
+// =========================================================================
+// 11. MAIN EXECUTION
+// =========================================================================
+
+app = gui.app()
+f = gui.frame("MiniScript IDE", 1150, 780)
+
+mb = gui.menuBar()
+mb.addMenu("File")
+mb.addItem("File", "New\tCtrl+N", @newFile)
+mb.addItem("File", "Open...\tCtrl+O", @openFile)
+mb.addItem("File", "Save\tCtrl+S", @saveFile)
+mb.addItem("File", "Save As...", @saveFileAs)
+mb.addSeparator("File")
+mb.addItem("File", "Close Tab", @closeCurrentTab)
+mb.addItem("File", "Exit", @exitApp)
+
+mb.addMenu("Run")
+mb.addItem("Run", "Run\tF5", @runCurrentScript)
+mb.addItem("Run", "Run\tCtrl+R", @runCurrentScript)
+mb.addItem("Run", "Stop", @stopScript)
+f.setMenuBar(mb)
+
+sb = gui.statusBar(f, 2)
+showDir()
+
+tb = gui.toolBar(f)
+btnRunTool = tb.addTool("Run", @runCurrentScript, null, "Run current script (F5 / Ctrl+R)")
+btnStopTool = tb.addTool("Stop", @stopScript, null, "Stop the running script")
+tb.enableTool(btnStopTool, 0)
+tb.addSeparator()
+tb.addTool("New", @newFile, null, "New file (Ctrl+N)")
+tb.addTool("Open", @openFile, null, "Open file... (Ctrl+O)")
+tb.addTool("Save", @saveFile, null, "Save file (Ctrl+S)")
+tb.addSeparator()
+tb.addTool("Close Tab", @closeCurrentTab, null, "Close current tab")
+
+mainPanel = gui.panel(f)
+
+// outer split: editor area (top) | output (bottom)
+outer = gui.splitter(mainPanel)
+topHost = gui.panel(outer)
+bottomHost = gui.panel(outer)
+bottomHost.setMinSize(100, 80)
+outer.splitHorizontally(topHost, bottomHost, 520)
+
+// inner split: notebook (left) | function nav (right)
+inner = gui.splitter(topHost)
+leftHost = gui.panel(inner)
+rightSide = gui.panel(inner)
+rightSide.setMinSize(200, 100)
+inner.splitVertically(leftHost, rightSide, -320)
+
+// left: notebook of editor tabs
+nb = gui.notebook(leftHost)
+nbSizer = gui.boxSizer("vertical")
+nbSizer.add(nb, 1, gui.EXPAND)
+leftHost.setSizer(nbSizer)
+
+// right: function search + list
+sideSizer = gui.boxSizer("vertical")
+lblNav = gui.label(rightSide, "Functions")
+sideSizer.add(lblNav, 0, gui.ALL, 4)
+searchBox = gui.searchCtrl(rightSide, "")
+searchBox.setDescriptiveText("filter functions")
+sideSizer.add(searchBox, 0, gui.EXPAND + gui.LEFT + gui.RIGHT, 4)
+funcList = gui.listBox(rightSide)
+sideSizer.add(funcList, 1, gui.EXPAND + gui.ALL, 4)
+rightSide.setSizer(sideSizer)
+
+// bottom: output header + output pane
+outSizer = gui.boxSizer("vertical")
+headSizer = gui.boxSizer("horizontal")
+lblOut = gui.label(bottomHost, "Output")
+headSizer.add(lblOut, 0, gui.ALIGN_CENTER_VERTICAL + gui.ALL, 4)
+headSizer.addStretchSpacer(1)
+followBox = gui.checkBox(bottomHost, "Follow output", 1)
+headSizer.add(followBox, 0, gui.ALIGN_CENTER_VERTICAL + gui.ALL, 4)
+btnClear = gui.button(bottomHost, "Clear")
+headSizer.add(btnClear, 0, gui.ALIGN_CENTER_VERTICAL + gui.ALL, 4)
+outSizer.add(headSizer, 0, gui.EXPAND)
+outEd = gui.scintillaEditor(bottomHost, "", "text")
+outEd.setLineNumbers(0)
+outEd.setReadOnly(1)
+outSizer.add(outEd, 1, gui.EXPAND, 4)
+bottomHost.setSizer(outSizer)
+
+mainSizer = gui.boxSizer("vertical")
+mainSizer.add(outer, 1, gui.EXPAND)
+mainPanel.setSizer(mainSizer)
+f.setPanel(mainPanel)
+
+// wire events
+nb.onChanged(@onNotebookChange)
+searchBox.onChange(@onSearchChange)
+funcList.onSelect(@jumpToFunction)
+funcList.onDoubleClick(@jumpToFunction)
+outEd.bind("doubleClick", @onOutputJump)
+btnClear.onClick(@clearOut)
+app.onIdle(@onIdle)
+
+// startup tab
+addTab("Welcome", welcome, "")
+globals.funcDirty = 1
+
+f.show()
+app.run()
