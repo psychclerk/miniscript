@@ -4638,9 +4638,10 @@ __all__ = [
 # ======================================================================
 # === __main__.py (CLI)
 # ======================================================================
-"""Command-line entry point: ``python -m miniscript [file | -e CODE | -]``.
+"""Command-line entry point: ``python -m miniscript [--jit] [file | -e CODE | -]``.
 
 * ``python -m miniscript program.ms``   run a file
+* ``python -m miniscript --jit program.ms``  run a file compiled to Python
 * ``python -m miniscript -e 'print 2+2'`` evaluate a one-liner
 * ``python -m miniscript -``             read a program from stdin
 * ``python -m miniscript``               start a simple REPL
@@ -4664,6 +4665,19 @@ def main(argv=None):
 
     if argv[0] == "-":
         return _run_source(sys.stdin.read(), "<stdin>")
+
+    if argv[0] == "--jit":
+        if len(argv) < 2:
+            print("usage: python miniscript.py --jit program.ms", file=sys.stderr)
+            return 2
+        path = argv[1]
+        try:
+            with open(path, "r", encoding="utf-8-sig") as f:
+                source = f.read()
+        except OSError as e:
+            print("cannot read {}: {}".format(path, e), file=sys.stderr)
+            return 1
+        return _run_jit(source, path)
 
     path = argv[0]
     try:
@@ -4728,6 +4742,63 @@ def _run_source(source, filename="<input>"):
         sys.stderr.write(result["err"].format_pretty(
             filename=filename, color=sys.stderr.isatty()) + "\n")
         return 1
+    if "recursion" in result:
+        sys.stderr.write(
+            "error [E_RECURSION]: maximum recursion depth exceeded\n")
+        return 1
+    if "pyerr" in result:
+        raise result["pyerr"]
+    return result.get("rc", 0)
+
+
+def _run_jit(source, filename="<input>"):
+    # --jit: compile the MiniScript source with mscompiler.py and execute the
+    # generated Python in-process.  The generated program carries its own
+    # runtime prelude, so no Interpreter state is shared.  Like _run_source,
+    # the program runs on a large-stack worker thread so deep (compiled)
+    # recursion raises a clean RecursionError instead of a segfault.
+    import os
+    import types
+    here = os.path.dirname(os.path.abspath(__file__))
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    try:
+        import mscompiler
+    except ImportError as e:
+        print("--jit requires mscompiler.py next to miniscript.py: {}".format(
+            e), file=sys.stderr)
+        return 1
+    try:
+        code = mscompiler.compile_ms_to_py(source, filename)
+    except mscompiler.CompileError as e:
+        print("compile error: {}".format(e), file=sys.stderr)
+        return 1
+    modname = "__msjit__"
+    mod = types.ModuleType(modname)
+    mod.__file__ = filename
+    sys.modules[modname] = mod
+    result = {}
+
+    def _worker():
+        try:
+            exec(compile(code, filename + "_gen.py", "exec"), mod.__dict__)
+            result["rc"] = 0
+        except RecursionError:
+            result["recursion"] = True
+        except BaseException as e:
+            result["pyerr"] = e
+
+    try:
+        try:
+            threading.stack_size(256 * 1024 * 1024)
+        except (ValueError, RuntimeError, OSError):
+            pass
+        sys.setrecursionlimit(100000)
+        t = threading.Thread(target=_worker)
+        t.start()
+        t.join()
+    finally:
+        sys.modules.pop(modname, None)
     if "recursion" in result:
         sys.stderr.write(
             "error [E_RECURSION]: maximum recursion depth exceeded\n")
