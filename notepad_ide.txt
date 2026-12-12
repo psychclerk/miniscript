@@ -1,0 +1,483 @@
+// =========================================================================
+// Notepad with IDE Helper (Scintilla editor + MiniScript syntax highlighting)
+//
+// A multi-tab notepad whose editor is gui.scintillaEditor(lexer="miniscript")
+// instead of gui.multilineText.  Because MSScintilla now mirrors the
+// multilineText editor API (getValue/setValue/getInsertionPoint/getRange/
+// getSelectionRange/setSelectionRange/onChange/bind), the find/replace,
+// line/col status bar and modified-flag logic carry over unchanged -- only
+// the editor widget differs, gaining:
+//   * // comments, "..." strings (with "" doubling and \ escapes)
+//   * keywords, stdlib builtins, the gui API and imported-module API
+//   * line-number margin and 4-space tabs
+// =========================================================================
+
+import gui
+
+// =========================================================================
+// 1. GLOBAL STATE
+// =========================================================================
+app = null
+f = null
+nb = null
+tb = null
+sb = null
+tabs = []
+findDlg = null
+findWhatField = null
+replaceWithField = null
+
+// =========================================================================
+// 2. HELPER FUNCTIONS
+// =========================================================================
+
+getLineCol = function(txt)
+    pos = txt.getInsertionPoint()
+    if pos <= 0 then
+        return {"line": 1, "col": 1}
+    end if
+    // Read only up to the cursor via getRange (O(cursor), not O(document))
+    // and count newlines with the C-level split instead of an interpreted
+    // per-character while loop -- this runs on every keystroke and cursor
+    // move, so the difference is large on big files.
+    head = txt.getRange(0, pos)
+    parts = head.split(char(10))
+    line = parts.len
+    col = parts[line - 1].len + 1
+    return {"line": line, "col": col}
+end function
+
+updateStatusBar = function()
+    idx = nb.getSelection()
+    if idx >= 0 and idx < tabs.len then
+        tab = tabs[idx]
+        lc = getLineCol(tab.editor)
+
+        modFlag = ""
+        if tab.modified then
+            modFlag = " | Modified"
+        end if
+
+        statusText = "Ln " + lc.line + ", Col " + lc.col + modFlag + " | Tab " + (idx + 1) + " of " + tabs.len
+        sb.setText(statusText)
+    else
+        sb.setText("Ready | Total Tabs: " + tabs.len)
+    end if
+end function
+
+updateTabTitle = function(tab)
+    title = tab.title
+    idx = tabs.indexOf(tab)
+    if idx < 0 then
+        return
+    end if
+
+    hasStar = (title.indexOf(" *") == title.len - 2)
+
+    if tab.modified and not hasStar then
+        nb.setPageTitle(idx, title + " *")
+    else if not tab.modified and hasStar then
+        nb.setPageTitle(idx, title.slice(0, title.len - 3))
+    end if
+end function
+
+getCurrentTab = function()
+    idx = nb.getSelection()
+    if idx >= 0 and idx < tabs.len then
+        return tabs[idx]
+    end if
+    return null
+end function
+
+// =========================================================================
+// 3. FIND / REPLACE DIALOG
+// =========================================================================
+
+showFindReplace = function()
+    if findDlg == null then
+        createFindReplaceDialog()
+    else
+        findDlg.show()
+        findDlg.focus()
+    end if
+end function
+
+createFindReplaceDialog = function()
+    globals.findDlg = gui.dialog("Find and Replace", 400, 180)
+    dlgPanel = gui.panel(findDlg)
+    dlgSizer = gui.boxSizer("vertical")
+
+    findSizer = gui.boxSizer("horizontal")
+    lblFind = gui.label(dlgPanel, "Find what:")
+    globals.findWhatField = gui.textField(dlgPanel, "")
+    findSizer.add(lblFind, 0, gui.ALIGN_CENTER_VERTICAL + gui.RIGHT, 8)
+    findSizer.add(findWhatField, 1, gui.EXPAND + gui.ALL, 4)
+    dlgSizer.add(findSizer, 0, gui.EXPAND + gui.ALL, 8)
+
+    replaceSizer = gui.boxSizer("horizontal")
+    lblReplace = gui.label(dlgPanel, "Replace with:")
+    globals.replaceWithField = gui.textField(dlgPanel, "")
+    replaceSizer.add(lblReplace, 0, gui.ALIGN_CENTER_VERTICAL + gui.RIGHT, 8)
+    replaceSizer.add(replaceWithField, 1, gui.EXPAND + gui.ALL, 4)
+    dlgSizer.add(replaceSizer, 0, gui.EXPAND + gui.ALL, 8)
+
+    btnSizer = gui.boxSizer("horizontal")
+    btnFind = gui.button(dlgPanel, "Find Next")
+    btnReplace = gui.button(dlgPanel, "Replace")
+    btnReplaceAll = gui.button(dlgPanel, "Replace All")
+    btnClose = gui.button(dlgPanel, "Close")
+
+    btnSizer.add(btnFind, 0, gui.ALL, 4)
+    btnSizer.add(btnReplace, 0, gui.ALL, 4)
+    btnSizer.add(btnReplaceAll, 0, gui.ALL, 4)
+    btnSizer.addStretchSpacer(1)
+    btnSizer.add(btnClose, 0, gui.ALL, 4)
+
+    dlgSizer.add(btnSizer, 0, gui.EXPAND + gui.TOP, 8)
+
+    dlgPanel.setSizer(dlgSizer)
+    findDlg.setPanel(dlgPanel)
+    findDlg.fit()
+
+    btnFind.onClick(@onFindNext)
+    btnReplace.onClick(@onReplace)
+    btnReplaceAll.onClick(@onReplaceAll)
+    btnClose.onClick(@onCloseFindReplace)
+
+    findDlg.show()
+end function
+
+onFindNext = function()
+    tab = getCurrentTab()
+    if tab == null then
+        return
+    end if
+
+    if findWhatField == null then
+        return
+    end if
+
+    searchStr = findWhatField.getValue()
+    if searchStr == "" then
+        return
+    end if
+
+    text = tab.editor.getValue()
+
+    sel = tab.editor.getSelectionRange()
+    if sel == null then
+        sel = {"start": 0, "end": 0}
+    end if
+
+    startPos = 0
+    if sel["start"] != null and sel["end"] != null then
+        startPos = sel["end"] + 1
+        if startPos >= text.len then
+            startPos = 0
+        end if
+    end if
+
+    idx = text.indexOf(searchStr, startPos)
+
+    if idx == null then
+        idx = text.indexOf(searchStr, 0)
+        if idx == null then
+            gui.messageBox("Cannot find '" + searchStr + "'", "Find")
+            return
+        end if
+    end if
+
+    tab.editor.setSelectionRange(idx, idx + searchStr.len - 1)
+    tab.editor.focus()
+end function
+
+onReplace = function()
+    tab = getCurrentTab()
+    if tab == null then
+        return
+    end if
+
+    if findWhatField == null or replaceWithField == null then
+        return
+    end if
+
+    searchStr = findWhatField.getValue()
+    replaceStr = replaceWithField.getValue()
+
+    if searchStr == "" then
+        onFindNext()
+        return
+    end if
+
+    text = tab.editor.getValue()
+
+    sel = tab.editor.getSelectionRange()
+    if sel == null then
+        sel = {"start": 0, "end": 0}
+    end if
+
+    if sel["start"] != null and sel["end"] != null and sel["start"] <= sel["end"] then
+        selectedLen = sel["end"] - sel["start"] + 1
+        if selectedLen == searchStr.len then
+            selectedText = text.slice(sel["start"], sel["end"])
+            if selectedText == searchStr then
+                prefix = ""
+                if sel["start"] > 0 then
+                    prefix = text.slice(0, sel["start"] - 1)
+                end if
+
+                suffix = ""
+                if sel["end"] + 1 < text.len then
+                    suffix = text.slice(sel["end"] + 1, text.len - 1)
+                end if
+
+                newText = prefix + replaceStr + suffix
+                tab.editor.setValue(newText)
+
+                newEnd = sel["start"] + replaceStr.len - 1
+                if newEnd < sel["start"] then
+                    newEnd = sel["start"]
+                end if
+
+                tab.editor.setSelectionRange(sel["start"], newEnd)
+
+                tab.modified = 1
+                updateTabTitle(tab)
+                updateStatusBar()
+            end if
+        end if
+    end if
+
+    onFindNext()
+end function
+
+onReplaceAll = function()
+    tab = getCurrentTab()
+    if tab == null then
+        return
+    end if
+
+    if findWhatField == null or replaceWithField == null then
+        return
+    end if
+
+    searchStr = findWhatField.getValue()
+    replaceStr = replaceWithField.getValue()
+
+    if searchStr == "" then
+        return
+    end if
+
+    text = tab.editor.getValue()
+    newText = text.replace(searchStr, replaceStr)
+
+    if newText != text then
+        tab.editor.setValue(newText)
+        tab.modified = 1
+        updateTabTitle(tab)
+        updateStatusBar()
+        gui.messageBox("Replaced all occurrences.", "Replace All")
+    else
+        gui.messageBox("No occurrences found.", "Replace All")
+    end if
+end function
+
+onCloseFindReplace = function()
+    if findDlg != null then
+        findDlg.hide()
+    end if
+end function
+
+// =========================================================================
+// 4. EVENT HANDLERS
+// =========================================================================
+
+onTextChange = function()
+    tab = getCurrentTab()
+    if tab == null then
+        return
+    end if
+
+    // Any edit marks the tab modified.  Avoid reading the whole document
+    // and string-comparing it against the original on every keystroke
+    // (O(n) per key -- very laggy on large files).  "modified" is cleared
+    // only on save; undoing back to the original no longer auto-clears it.
+    if tab.modified == 0 then
+        tab.modified = 1
+        updateTabTitle(tab)
+    end if
+    updateStatusBar()
+end function
+
+onCursorMove = function()
+    updateStatusBar()
+end function
+
+onNotebookChange = function()
+    updateStatusBar()
+end function
+
+// =========================================================================
+// 5. CORE ACTIONS
+// =========================================================================
+
+addTab = function(title, content, path)
+    p = gui.panel(nb)
+    sizer = gui.boxSizer("vertical")
+    // IDE helper editor: Scintilla with MiniScript syntax highlighting.
+    // The 3rd arg is the lexer name; "miniscript" routes through
+    // gui_idehelper (container lexer + tokenizer).  Line numbers + 4-space
+    // tabs make it a real code editor.
+    txt = gui.scintillaEditor(p, content, "miniscript")
+    txt.setLineNumbers(1)
+    txt.setTabWidth(4)
+
+    sizer.add(txt, 1, gui.EXPAND, 4)
+    p.setSizer(sizer)
+    nb.addPage(title, p)
+
+    nb.setSelection(nb.getPageCount() - 1)
+
+    tabData = {
+        "panel": p,
+        "editor": txt,
+        "path": path,
+        "title": title,
+        "modified": 0,
+        "originalContent": content
+    }
+    tabs.push(tabData)
+
+    // Scintilla fires text changes via EVT_STC_MODIFIED; MSScintilla.onChange
+    // filters to insert/delete and forwards here.  Cursor tracking uses the
+    // same keyUp / mouseUp bindings as the plain-text notepad.
+    txt.onChange(@onTextChange)
+    txt.bind("keyUp", @onCursorMove)
+    txt.bind("mouseUp", @onCursorMove)
+
+    updateStatusBar()
+end function
+
+closeCurrentTab = function()
+    idx = nb.getSelection()
+    if idx >= 0 then
+        nb.removePage(idx)
+        tabs.remove(idx)
+        updateStatusBar()
+    end if
+end function
+
+openFile = function()
+    path = gui.fileOpen("", "Text Files|*.txt|MiniScript|*.ms|All Files|*.*")
+    if path != "" then
+        content = fileRead(path)
+        if content == null then
+            content = ""
+        end if
+
+        parts = path.split("/")
+        if parts.len == 1 then
+            parts = path.split("\\")
+        end if
+        fname = parts[parts.len - 1]
+
+        addTab(fname, content, path)
+    end if
+end function
+
+saveFile = function()
+    tab = getCurrentTab()
+    if tab == null then
+        gui.messageBox("No tab selected.", "Info")
+        return
+    end if
+
+    path = tab.path
+    if path == "" then
+        path = gui.fileSave("", "Text Files|*.txt|MiniScript|*.ms|All Files|*.*")
+        if path == "" then
+            return
+        end if
+        tab.path = path
+    end if
+
+    fileWrite(path, tab.editor.getValue())
+    tab.originalContent = tab.editor.getValue()
+    tab.modified = 0
+    updateTabTitle(tab)
+    updateStatusBar()
+    sb.setText("Saved to " + path)
+end function
+
+newFile = function()
+    addTab("Untitled " + (tabs.len + 1), "", "")
+end function
+
+exitApp = function()
+    f.close()
+end function
+
+// =========================================================================
+// 6. MAIN EXECUTION
+// =========================================================================
+
+app = gui.app()
+f = gui.frame("Notepad - IDE Helper", 800, 600)
+
+mb = gui.menuBar()
+mb.addMenu("File")
+mb.addItem("File", "New\tCtrl+N", @newFile)
+mb.addItem("File", "Open...\tCtrl+O", @openFile)
+mb.addItem("File", "Save\tCtrl+S", @saveFile)
+mb.addSeparator("File")
+mb.addItem("File", "Exit", @exitApp)
+
+mb.addMenu("Edit")
+mb.addItem("Edit", "Find...\tCtrl+F", @showFindReplace)
+mb.addItem("Edit", "Replace...\tCtrl+H", @showFindReplace)
+
+f.setMenuBar(mb)
+
+sb = gui.statusBar(f)
+sb.setText("Ready")
+
+tb = gui.toolBar(f)
+tb.addTool("New", @newFile, null, "New file (Ctrl+N)")
+tb.addTool("Open", @openFile, null, "Open file... (Ctrl+O)")
+tb.addTool("Save", @saveFile, null, "Save file (Ctrl+S)")
+tb.addSeparator()
+tb.addTool("Find", @showFindReplace, null, "Find / Replace (Ctrl+F)")
+tb.addSeparator()
+tb.addTool("Close Tab", @closeCurrentTab, null, "Close current tab")
+
+mainPanel = gui.panel(f)
+nb = gui.notebook(mainPanel)
+
+mainSizer = gui.boxSizer("vertical")
+mainSizer.add(nb, 1, gui.EXPAND)
+mainPanel.setSizer(mainSizer)
+f.setPanel(mainPanel)
+
+nb.onChanged(@onNotebookChange)
+
+// A welcome tab that doubles as a highlighting demo: every class below
+// (keywords, builtins, gui api, strings, // comments, numbers) is coloured.
+welcome = "// MiniScript syntax highlighting demo" + char(10)
+welcome = welcome + "import gui" + char(10) + char(10)
+welcome = welcome + "if true then" + char(10)
+welcome = welcome + "    print \"hello, world\"   // a builtin + a string" + char(10)
+welcome = welcome + "    for i in range(0, 5)" + char(10)
+welcome = welcome + "        print i * 2 + 1" + char(10)
+welcome = welcome + "    end for" + char(10)
+welcome = welcome + "end if" + char(10) + char(10)
+welcome = welcome + "f = gui.frame(\"Demo\", 400, 300)" + char(10)
+welcome = welcome + "f.setTitle(\"Scintilla IDE Helper\")" + char(10)
+welcome = welcome + "f.show()" + char(10) + char(10)
+welcome = welcome + "Notepad features:" + char(10)
+welcome = welcome + "- Scintilla editor with MiniScript syntax highlighting" + char(10)
+welcome = welcome + "- Line numbers, 4-space tabs, find/replace (Ctrl+F)" + char(10)
+welcome = welcome + "- Multi-tab, modified-flag tracking, line/col status bar" + char(10)
+addTab("Welcome", welcome, "")
+
+f.show()
+app.run()
