@@ -831,6 +831,51 @@ def _classify_python_callable(fn):
     return kind
 
 
+# Callback error reporting: repeating callbacks (idle especially) would
+# otherwise dump a full traceback on every event tick for one script bug.
+# Report each distinct error once, concisely; count suppressed repeats.
+_CALLBACK_ERROR_STATE = {"key": None, "count": 0}
+
+
+def _format_callback_error(e):
+    if isinstance(e, MiniScriptError):
+        bits = []
+        line = getattr(e, "line", None)
+        if line is not None:
+            bits.append("line {}".format(line))
+        code = getattr(e, "error_code", None)
+        if code:
+            bits.append("[{}]".format(code))
+        prefix = " ".join(bits)
+        msg = getattr(e, "message", e)
+        if prefix:
+            return "{}: {}".format(prefix, msg)
+        return str(msg)
+    return "{}: {}".format(type(e).__name__, e)
+
+
+def _report_callback_error(where, e):
+    key = (where, type(e).__name__, str(e)[:200], getattr(e, "line", None))
+    st = _CALLBACK_ERROR_STATE
+    if key == st["key"]:
+        st["count"] += 1
+        return
+    if st["key"] is not None and st["count"] > 0:
+        sys.stderr.write(
+            "  (previous callback error repeated {} more times)\n".format(
+                st["count"]))
+    st["key"] = key
+    st["count"] = 0
+    sys.stderr.write(
+        "{} error: {}\n".format(where, _format_callback_error(e)))
+    if isinstance(e, MiniScriptError):
+        hint = getattr(e, "hint", None)
+        if hint:
+            sys.stderr.write("  hint: {}\n".format(hint))
+    else:
+        traceback.print_exc()
+
+
 def _invoke_callback(fn, *args):
     """Call a MiniScript or Python callable with the interpreter.
 
@@ -3083,8 +3128,7 @@ class MSApp:
             try:
                 _invoke_callback(fn)
             except Exception as e:
-                sys.stderr.write("idle callback error: {}\n".format(e))
-                traceback.print_exc()
+                _report_callback_error("idle callback", e)
         self._wx.Bind(wx.EVT_IDLE, handler)
 
     def callAfter(self, fn):
@@ -3093,8 +3137,7 @@ class MSApp:
             try:
                 _invoke_callback(fn)
             except Exception as e:
-                sys.stderr.write("callAfter error: {}\n".format(e))
-                traceback.print_exc()
+                _report_callback_error("callAfter", e)
         wx.CallAfter(wrapper)
 
 

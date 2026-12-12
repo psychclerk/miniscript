@@ -193,9 +193,13 @@ end function
 
 scanFunctions = function(text)
     entries = []
-    lines = text.split(NL_CH)
-    for i in range(0, lines.len - 1)
-        raw = lines[i]
+    // Iterate the list directly with a manual line counter: "".split
+    // returns an empty list and range(a, b) is end-inclusive, so
+    // "for i in range(0, lines.len - 1)" would index lines[0] of an
+    // empty list and crash on empty editor text.
+    lineNo = 0
+    for raw in text.split(NL_CH)
+        lineNo = lineNo + 1
         if raw.indexOf("\"") != null or raw.indexOf("//") != null then
             t = trim(maskStrings(raw))
         else
@@ -211,7 +215,6 @@ scanFunctions = function(text)
         if t.len < fi + 9 then
             continue   // line ends right at the keyword
         end if
-        lineNo = i + 1
 
         // form 1: function name(
         rest = trim(t.slice(fi + 8, t.len - 1))
@@ -406,6 +409,9 @@ onOutputJump = function()
         return
     end if
     rest = lineText.slice(c1 + 1, lineText.len - 1)
+    if rest == "" then
+        return
+    end if
     digits = ""
     for i in range(0, rest.len - 1)
         c = rest[i]
