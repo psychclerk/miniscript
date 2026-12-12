@@ -4789,14 +4789,20 @@ def _run_jit(source, filename="<input>"):
             result["pyerr"] = e
 
     try:
-        try:
-            threading.stack_size(256 * 1024 * 1024)
-        except (ValueError, RuntimeError, OSError):
-            pass
-        sys.setrecursionlimit(100000)
-        t = threading.Thread(target=_worker)
-        t.start()
-        t.join()
+        if "gui" in source:
+            # Same rule as _run_source: wxMSW needs App init, window creation
+            # and MainLoop on the process main thread, so GUI programs run
+            # directly (no worker thread, default recursion limit).
+            _worker()
+        else:
+            try:
+                threading.stack_size(256 * 1024 * 1024)
+            except (ValueError, RuntimeError, OSError):
+                pass
+            sys.setrecursionlimit(100000)
+            t = threading.Thread(target=_worker)
+            t.start()
+            t.join()
     finally:
         sys.modules.pop(modname, None)
     if "recursion" in result:

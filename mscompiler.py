@@ -333,7 +333,22 @@ class Compiler(object):
         elif t is ms.Import:
             for modname, alias in s.specs:
                 self.emit("import {} as {}".format(modname, mangle(alias)))
+                if modname == "gui":
+                    self.emit(
+                        "if _pyb.hasattr({}, '__ms_init__'):".format(
+                            mangle(alias)))
+                    self.indent += 1
+                    self.emit(
+                        "{}.__ms_init__(_ms_GuiInterp())".format(
+                            mangle(alias)))
+                    self.indent -= 1
         elif t is ms.FromImport:
+            if s.module == "gui":
+                self.emit("import gui as _ms_gui_init_mod")
+                self.emit("if _pyb.hasattr(_ms_gui_init_mod, '__ms_init__'):")
+                self.indent += 1
+                self.emit("_ms_gui_init_mod.__ms_init__(_ms_GuiInterp())")
+                self.indent -= 1
             parts = ["{} as {}".format(a, mangle(b)) for a, b in s.names]
             self.emit("from {} import {}".format(s.module, ", ".join(parts)))
         else:
@@ -683,6 +698,14 @@ class _MSArityError(TypeError):
             self,
             "Too Many Arguments to function {}: expected at most {}, got {}".format(
                 name, maxargs, got))
+
+
+class _ms_GuiInterp(object):
+    # Minimal interpreter shim passed to gui.__ms_init__ so compiled programs
+    # can drive gui.py.  Compiled user functions are plain Python callables
+    # taking Python values, so the bridge only needs .call(fn, args).
+    def call(self, fn, args):
+        return fn(*args)
 
 
 class _MsType(object):
