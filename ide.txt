@@ -353,17 +353,17 @@ rebuildFuncList = function()
     for e in entries
         if q == "" or str(e.name).lower().indexOf(q) != null then
             navEntries.push(e)
-            funcList.appendItem(e.name + "   :" + e.line)
+            funcList.addRow([e.name, str(e.line)])
         end if
     end for
 end function
 
 jumpToFunction = function()
-    idx = funcList.getSelection()
-    if idx == null then
+    idx = funcList.getSelectedRow()
+    if idx == null or idx < 0 then
         return
     end if
-    if idx < 0 or idx >= navEntries.len then
+    if idx >= navEntries.len then
         return
     end if
     e = navEntries[idx]
@@ -1076,7 +1076,12 @@ sideSizer.add(lblNav, 0, gui.ALL, 4)
 searchBox = gui.searchCtrl(rightSide, "")
 searchBox.setDescriptiveText("filter functions")
 sideSizer.add(searchBox, 0, gui.EXPAND + gui.LEFT + gui.RIGHT, 4)
-funcList = gui.listBox(rightSide)
+// Report-style list view, sized to the nav panel: "Function" column wide
+// enough for long names, narrow fixed "Line" column.
+funcList = gui.listCtrl(rightSide)
+funcList.addColumn("Function", 284)
+funcList.addColumn("Line", 60)
+funcList.setMinSize(290, 200)
 sideSizer.add(funcList, 1, gui.EXPAND + gui.ALL, 4)
 rightSide.setSizer(sideSizer)
 
@@ -1106,7 +1111,7 @@ f.setPanel(mainPanel)
 nb.onChanged(@onNotebookChange)
 searchBox.onChange(@onSearchChange)
 funcList.onSelect(@jumpToFunction)
-funcList.onDoubleClick(@jumpToFunction)
+funcList.onActivate(@jumpToFunction)
 outEd.bind("doubleClick", @onOutputJump)
 btnClear.onClick(@clearOut)
 app.onIdle(@onIdle)
