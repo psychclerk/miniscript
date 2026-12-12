@@ -367,9 +367,10 @@ def as_num(v, default=0):
     """Coerce a MiniScript value to a number for a GUI API argument.
 
     NULL maps to *default*; numbers pass through; numeric strings (e.g.
-    from textField values) are converted.  Anything else raises a GUIError
-    naming the bad value and its type, instead of silently becoming 0 and
-    leaving the widget in a confusing state.
+    from textField values) are converted; int-like values (wx flag enums
+    such as ``wx.EXPAND`` subclass ``int``) pass through as ints.  Anything
+    else raises a GUIError naming the bad value and its type, instead of
+    silently becoming 0 and leaving the widget in a confusing state.
     """
     if v is NULL or v is None:
         return default
@@ -378,6 +379,12 @@ def as_num(v, default=0):
         return v
     if t is bool:
         return int(v)
+    if isinstance(v, int):
+        # int subclasses: wx.* flag/enums (Stretch, SizerFlags, ...) must
+        # keep their numeric value -- e.g. gui.EXPAND == 8192, not 0.
+        return int(v)
+    if isinstance(v, float):
+        return float(v)
     if t is str:
         s = v.strip()
         if not s:
