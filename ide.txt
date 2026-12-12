@@ -755,8 +755,14 @@ bottomHost = gui.panel(outerSplit)
 bottomHost.setMinSize(100, 80)
 outerSplit.splitHorizontally(topHost, bottomHost, 520)
 
-// inner split: notebook (left) | function nav (right)
+// inner split: notebook (left) | function nav (right).
+// A splitter (like any child) only fills its parent when the parent has
+// a sizer that expands it -- without topSizer the inner splitter keeps
+// its tiny default size and the editor/nav area renders blank.
 inner = gui.splitter(topHost)
+topSizer = gui.boxSizer("vertical")
+topSizer.add(inner, 1, gui.EXPAND)
+topHost.setSizer(topSizer)
 leftHost = gui.panel(inner)
 rightSide = gui.panel(inner)
 rightSide.setMinSize(200, 100)
@@ -815,4 +821,20 @@ addTab("Welcome", welcome, "")
 globals.funcDirty = 1
 
 f.show()
+
+// The sash positions given to splitHorizontally/splitVertically were
+// computed while the frame was still 0-sized and end up clamped or
+// misplaced.  Re-assert them once, after the event loop has laid the
+// window out (callAfter runs on the first loop iteration).
+sashesFixed = 0
+fixSashes = function()
+    if sashesFixed == 1 then
+        return
+    end if
+    globals.sashesFixed = 1
+    outerSplit.setSashPosition(520)
+    inner.setSashPosition(-320)
+end function
+app.callAfter(@fixSashes)
+
 app.run()
