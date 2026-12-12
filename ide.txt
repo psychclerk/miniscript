@@ -7,6 +7,9 @@
 //     lists every `function name(...)` / `name = function(...)` in the
 //     current tab; type in the search box to filter, click or
 //     double-click an entry to jump to its line
+//   * Find / Replace dialog (Edit menu, toolbar, Ctrl+F / Ctrl+H):
+//     wide fields, match-case option, find-next from the caret with
+//     wrap-around, replace one / replace all
 //   * Output window below the tabs: captures stdout AND stderr of the
 //     script you run (live, while it runs), plus a completion banner.
 //     Double-click a line shaped like  path:NNN: error  to jump to
@@ -377,6 +380,290 @@ onSearchChange = function()
 end function
 
 // =========================================================================
+// 6b. FIND / REPLACE
+// =========================================================================
+// Modal dialog with wide fields (Enter in "Find what" = Find Next, Enter in
+// "Replace with" = Replace).  Searches start at the caret / selection end
+// and wrap around; matches are selected and scrolled into view.
+
+frDlg = null
+fldFind = null
+fldReplace = null
+chkCase = null
+frState = {"pos": 0}
+
+frEditor = function()
+    tab = getCurrentTab()
+    if tab == null then
+        return null
+    end if
+    return tab.editor
+end function
+
+frMatchCase = function()
+    if chkCase != null then
+        return chkCase.getValue()
+    end if
+    return 0
+end function
+
+// Selected text as the initial "Find what" seed (single-line only).
+frSeedText = function(ed)
+    sel = ed.getSelectionRange()
+    if sel["end"] > sel["start"] then
+        s = ed.getRange(sel["start"], sel["end"] - 1)
+        if s != "" and s.indexOf(NL_CH) == null then
+            return s
+        end if
+    end if
+    return ""
+end function
+
+// First index of needle at/after 'from' (null when absent).  indexOf's
+// second arg searches strictly AFTER it, hence from - 1.
+frFindFrom = function(text, needle, startAt, matchCase)
+    if needle == "" then
+        return null
+    end if
+    if startAt < 0 or startAt > text.len - 1 then
+        startAt = 0
+    end if
+    if matchCase == 1 then
+        h = text
+        n = needle
+    else
+        h = text.lower()
+        n = needle.lower()
+    end if
+    if startAt <= 0 then
+        return h.indexOf(n)
+    end if
+    return h.indexOf(n, startAt - 1)
+end function
+
+frSelectHit = function(ed, start, hitLen)
+    // Scroll the match's line into view first (gotoLine centers it),
+    // then select the hit range.
+    head = ed.getRange(0, start)
+    ed.gotoLine(head.split(NL_CH).len - 1)
+    ed.setSelectionRange(start, start + hitLen)
+    ed.focus()
+end function
+
+frDoFind = function()
+    ed = frEditor()
+    if ed == null or fldFind == null then
+        return
+    end if
+    needle = fldFind.getValue()
+    if needle == "" then
+        sb.setText("Find: enter text to search for", 1)
+        return
+    end if
+    text = ed.getValue()
+    mc = frMatchCase()
+    startAt = frState.pos
+    sel = ed.getSelectionRange()
+    if sel["end"] > startAt then
+        globals.frState.pos = sel["end"]
+        startAt = sel["end"]
+    end if
+    idx = frFindFrom(text, needle, startAt, mc)
+    wrapped = 0
+    if idx == null then
+        idx = frFindFrom(text, needle, 0, mc)
+        wrapped = 1
+    end if
+    if idx == null then
+        sb.setText("Find: \"" + needle + "\" not found", 1)
+        return
+    end if
+    globals.frState.pos = idx + needle.len
+    frSelectHit(ed, idx, needle.len)
+    line = ed.getRange(0, idx).split(NL_CH).len
+    tag = ""
+    if wrapped == 1 then
+        tag = " (wrapped)"
+    end if
+    sb.setText("Found \"" + needle + "\" at line " + line + tag, 1)
+end function
+
+// Swap text[idx .. idx+needle.len-1] for repl and select the replacement.
+// Guard the head slice: slice(0, -1) would run to the LAST character
+// (negative indexes count from the end), and idx is 0 for a match at the
+// very start of the document.
+frApplyReplace = function(ed, text, idx, needle, repl)
+    head = ""
+    if idx > 0 then
+        head = text.slice(0, idx - 1)
+    end if
+    tail = ""
+    if idx + needle.len <= text.len - 1 then
+        tail = text.slice(idx + needle.len, text.len - 1)
+    end if
+    ed.setValue(head + repl + tail)
+    ed.setSelectionRange(idx, idx + repl.len)
+    globals.frState.pos = idx + repl.len
+    tab = getCurrentTab()
+    if tab != null then
+        tab.modified = 1
+        updateTabTitle(tab)
+    end if
+    globals.funcDirty = 1
+end function
+
+frSelectionIsMatch = function(text, sel, needle, mc)
+    if sel["end"] <= sel["start"] or sel["end"] > text.len then
+        return 0
+    end if
+    cur = text.slice(sel["start"], sel["end"] - 1)
+    if cur == needle then
+        return 1
+    end if
+    if mc == 0 and cur.lower() == needle.lower() then
+        return 1
+    end if
+    return 0
+end function
+
+frReplaceOne = function()
+    ed = frEditor()
+    if ed == null or fldFind == null then
+        return
+    end if
+    needle = fldFind.getValue()
+    if needle == "" then
+        return
+    end if
+    repl = fldReplace.getValue()
+    mc = frMatchCase()
+    text = ed.getValue()
+    sel = ed.getSelectionRange()
+    if frSelectionIsMatch(text, sel, needle, mc) == 0 then
+        frDoFind()
+        text = ed.getValue()
+        sel = ed.getSelectionRange()
+        if frSelectionIsMatch(text, sel, needle, mc) == 0 then
+            return
+        end if
+    end if
+    frApplyReplace(ed, text, sel["start"], needle, repl)
+    sb.setText("Replaced 1 occurrence", 1)
+    frDoFind()
+end function
+
+frReplaceAll = function()
+    ed = frEditor()
+    if ed == null or fldFind == null then
+        return
+    end if
+    needle = fldFind.getValue()
+    if needle == "" then
+        return
+    end if
+    repl = fldReplace.getValue()
+    mc = frMatchCase()
+    text = ed.getValue()
+    if text == "" then
+        return
+    end if
+    n = needle.len
+    out = ""
+    count = 0
+    i = 0
+    while i <= text.len - 1
+        chunk = ""
+        if i + n - 1 <= text.len - 1 then
+            chunk = text.slice(i, i + n - 1)
+        end if
+        hit = 0
+        if chunk != "" and chunk == needle then
+            hit = 1
+        else if chunk != "" and mc == 0 and chunk.lower() == needle.lower() then
+            hit = 1
+        end if
+        if hit == 1 then
+            out = out + repl
+            i = i + n
+            count = count + 1
+        else
+            out = out + text[i]
+            i = i + 1
+        end if
+    end while
+    if count == 0 then
+        sb.setText("Find: \"" + needle + "\" not found", 1)
+        return
+    end if
+    ed.setValue(out)
+    globals.frState.pos = 0
+    tab = getCurrentTab()
+    if tab != null then
+        tab.modified = 1
+        updateTabTitle(tab)
+    end if
+    globals.funcDirty = 1
+    sb.setText("Replaced " + count + " occurrence(s)", 1)
+end function
+
+frClose = function()
+    if frDlg != null then
+        frDlg.endModal(0)
+    end if
+end function
+
+showFindReplace = function()
+    ed = frEditor()
+    if ed == null then
+        return
+    end if
+    globals.frDlg = gui.dialog("Find / Replace", 500, 260)
+    p = gui.panel(frDlg)
+    v = gui.boxSizer("vertical")
+
+    rowF = gui.boxSizer("horizontal")
+    rowF.add(gui.label(p, "Find what:"), 0, gui.ALIGN_CENTER_VERTICAL + gui.ALL, 8)
+    globals.fldFind = gui.textField(p, frSeedText(ed))
+    fldFind.setMinSize(280, 26)
+    rowF.add(fldFind, 1, gui.EXPAND + gui.ALL, 8)
+    v.add(rowF, 0, gui.EXPAND)
+
+    rowR = gui.boxSizer("horizontal")
+    rowR.add(gui.label(p, "Replace with:"), 0, gui.ALIGN_CENTER_VERTICAL + gui.ALL, 8)
+    globals.fldReplace = gui.textField(p, "")
+    fldReplace.setMinSize(280, 26)
+    rowR.add(fldReplace, 1, gui.EXPAND + gui.ALL, 8)
+    v.add(rowR, 0, gui.EXPAND)
+
+    globals.chkCase = gui.checkBox(p, "Match case", 0)
+    v.add(chkCase, 0, gui.ALL, 8)
+    v.add(gui.staticLine(p), 0, gui.EXPAND + gui.LEFT + gui.RIGHT, 8)
+
+    rowB = gui.boxSizer("horizontal")
+    btnFind = gui.button(p, "Find Next")
+    btnRep = gui.button(p, "Replace")
+    btnAll = gui.button(p, "Replace All")
+    btnClose = gui.button(p, "Close")
+    for b in [btnFind, btnRep, btnAll, btnClose]
+        b.setMinSize(100, 32)
+        rowB.add(b, 1, gui.EXPAND + gui.ALL, 6)
+    end for
+    v.add(rowB, 0, gui.EXPAND)
+    v.addStretchSpacer(1)
+    v.add(gui.label(p, "Enter in \"Find what\" finds the next match; search wraps around."), 0, gui.ALL, 8)
+
+    p.setSizer(v)
+    frDlg.setPanel(p)
+    btnFind.onClick(@frDoFind)
+    btnRep.onClick(@frReplaceOne)
+    btnAll.onClick(@frReplaceAll)
+    btnClose.onClick(@frClose)
+    fldFind.onEnter(@frDoFind)
+    fldReplace.onEnter(@frReplaceOne)
+    frDlg.showModal()
+end function
+
+// =========================================================================
 // 7. OUTPUT PANE
 // =========================================================================
 
@@ -696,6 +983,7 @@ end function
 welcome = "// MiniScript IDE" + NL_CH
 welcome = welcome + "// Right panel: function search + navigation (click to jump)." + NL_CH
 welcome = welcome + "// Bottom pane: program output, errors, and run banner." + NL_CH
+welcome = welcome + "// Edit menu or Ctrl+F: find / replace in the current tab." + NL_CH
 welcome = welcome + "// Run with the toolbar button or Ctrl+R / F5." + NL_CH + NL_CH
 welcome = welcome + "greet = function(name)" + NL_CH
 welcome = welcome + "    return \"hello, \" + name + \"!\"" + NL_CH
@@ -726,6 +1014,10 @@ mb.addSeparator("File")
 mb.addItem("File", "Close Tab", @closeCurrentTab)
 mb.addItem("File", "Exit", @exitApp)
 
+mb.addMenu("Edit")
+mb.addItem("Edit", "Find...\tCtrl+F", @showFindReplace)
+mb.addItem("Edit", "Replace...\tCtrl+H", @showFindReplace)
+
 mb.addMenu("Run")
 mb.addItem("Run", "Run\tF5", @runCurrentScript)
 mb.addItem("Run", "Run\tCtrl+R", @runCurrentScript)
@@ -743,6 +1035,7 @@ tb.addSeparator()
 tb.addTool("New", @newFile, null, "New file (Ctrl+N)")
 tb.addTool("Open", @openFile, null, "Open file... (Ctrl+O)")
 tb.addTool("Save", @saveFile, null, "Save file (Ctrl+S)")
+tb.addTool("Find", @showFindReplace, null, "Find / Replace (Ctrl+F)")
 tb.addSeparator()
 tb.addTool("Close Tab", @closeCurrentTab, null, "Close current tab")
 
@@ -765,8 +1058,10 @@ topSizer.add(inner, 1, gui.EXPAND)
 topHost.setSizer(topSizer)
 leftHost = gui.panel(inner)
 rightSide = gui.panel(inner)
-rightSide.setMinSize(200, 100)
-inner.splitVertically(leftHost, rightSide, -320)
+// Generous nav width: function names like "handleSplitterClick" plus the
+// ":line" suffix need ~300px before they truncate.
+rightSide.setMinSize(300, 100)
+inner.splitVertically(leftHost, rightSide, -380)
 
 // left: notebook of editor tabs
 nb = gui.notebook(leftHost)
@@ -833,7 +1128,7 @@ fixSashes = function()
     end if
     globals.sashesFixed = 1
     outerSplit.setSashPosition(520)
-    inner.setSashPosition(-320)
+    inner.setSashPosition(-380)
 end function
 app.callAfter(@fixSashes)
 
