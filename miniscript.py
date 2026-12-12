@@ -44,6 +44,7 @@ BreakSignal, ContinueSignal, ReturnSignal.
 """
 
 import sys as _sys
+import re as _re
 
 # When this file is run as a script (``python miniscript.py``) it is loaded
 # under the module name ``__main__``.  Auxiliary modules imported by user
@@ -733,6 +734,12 @@ _STR_ESCAPES = {
     "\\": "\\",     # literal backslash
 }
 
+# Characters that can end or interrupt a string literal scan (C-level search
+# instead of a per-character Python loop in Lexer._string).
+_STR_SPECIAL_RE = _re.compile(r'["\n\r\\]')
+# Identifier scan for Lexer._identifier.
+_IDENT_RE = _re.compile(r'[A-Za-z_][A-Za-z0-9_]*')
+
 
 class Lexer:
     def __init__(self, source):
@@ -873,55 +880,58 @@ class Lexer:
         return Token("NUMBER", text, self.line, had_space)
 
     def _string(self, had_space):
-        # Opening quote is at self.pos.
-        self.pos += 1
+        # Opening quote is at self.pos.  The scan jumps between special
+        # characters (quote / newline / backslash) with a C-level regex
+        # search instead of a per-character Python loop.
+        src, n = self.src, self.n
+        pos = self.pos + 1
         chars = []
         got_close = False
-        while self.pos < self.n:
-            c = self.src[self.pos]
+        while pos < n:
+            m = _STR_SPECIAL_RE.search(src, pos)
+            if m is None:
+                pos = n
+                break
+            j = m.start()
+            if j > pos:
+                chars.append(src[pos:j])
+            c = m.group()
             if c == '"':
                 # Doubled quote is a literal quote.
-                if self.peek(1) == '"':
+                if j + 1 < n and src[j + 1] == '"':
                     chars.append('"')
-                    self.pos += 2
+                    pos = j + 2
                     continue
-                self.pos += 1
+                pos = j + 1
                 got_close = True
                 break
             if c == "\n" or c == "\r":
+                pos = j
                 break
-            if c == "\\":
-                # Backslash escape sequences.  Standard C-style set plus \q
-                # (a literal quote, since MiniScript traditionally uses "" for
-                # quotes and has no \" idiom).  An unknown escape leaves the
-                # backslash in place so a path like "C:\dir\file" only has its
-                # \t / \n etc. transformed and keeps the other backslashes.
-                nxt = self.peek(1)
-                repl = _STR_ESCAPES.get(nxt)
-                if repl is not None:
-                    chars.append(repl)
-                    self.pos += 2
-                    continue
-                chars.append("\\")
-                self.pos += 1
+            # Backslash escape sequences.  Standard C-style set plus \q
+            # (a literal quote, since MiniScript traditionally uses "" for
+            # quotes and has no \" idiom).  An unknown escape leaves the
+            # backslash in place so a path like "C:\dir\file" only has its
+            # \t / \n etc. transformed and keeps the other backslashes.
+            nxt = src[j + 1] if j + 1 < n else ""
+            repl = _STR_ESCAPES.get(nxt)
+            if repl is not None:
+                chars.append(repl)
+                pos = j + 2
                 continue
-            chars.append(c)
-            self.pos += 1
+            chars.append("\\")
+            pos = j + 1
+        self.pos = pos
         if not got_close:
             self.error("missing closing quote (\")")
         return Token("STRING", "".join(chars), self.line, had_space)
 
     def _identifier(self, had_space):
-        src, n = self.src, self.n
-        start = p = self.pos
-        while p < n:
-            c = src[p]
-            if (c.isalnum() and c.isascii()) or c == "_":
-                p += 1
-            else:
-                break
+        src = self.src
+        m = _IDENT_RE.match(src, self.pos)
+        p = m.end()
+        word = _sys.intern(src[self.pos:p])
         self.pos = p
-        word = _sys.intern(src[start:p])
 
         # ``elseif`` (one word) is an alias for ``else if``; handle before the
         # KEYWORDS check since "elseif" itself is not a member of KEYWORDS.
@@ -1094,14 +1104,25 @@ class FuncRef(Node):
         self.line = line
 
 
+# Small integer codes for binary operators, precomputed on each BinOp node at
+# parse time so eval_binop switches on int identity instead of comparing the
+# operator string (up to 4 string compares per evaluation).
+_BINOP_CODES = {
+    "and": 1, "or": 2,
+    "+": 3, "-": 4, "*": 5, "/": 6, "%": 7, "^": 8,
+    "==": 9, "!=": 10, "<": 11, ">": 12, "<=": 13, ">=": 14,
+}
+
+
 class BinOp(Node):
-    __slots__ = ("op", "left", "right", "line")
+    __slots__ = ("op", "left", "right", "line", "code")
 
     def __init__(self, op, left, right, line):
         self.op = op
         self.left = left
         self.right = right
         self.line = line
+        self.code = _BINOP_CODES.get(op, 0)
 
 
 class UnaryOp(Node):
@@ -1376,7 +1397,7 @@ class Parser:
     def expect_op(self, text):
         t = self.peek()
         if t.type != text:
-            self.fail("expected {!r but found {!r".format(text, t.text))
+            self.fail("expected {!r} but found {!r}".format(text, t.text))
         return self.advance()
 
     def expect_kw(self, text):
@@ -2906,6 +2927,27 @@ def _pyimport(i, s, a):
 
 
 # helper used by _sort (looks up a member by key, used for byKey sorting)
+def _suggest_attr(raw, name):
+    """Close matching attribute name on ``raw``, or None (error-path only)."""
+    try:
+        import difflib
+        names = [n for n in dir(raw) if not n.startswith("_")]
+        matches = difflib.get_close_matches(name, names, n=1, cutoff=0.6)
+        return matches[0] if matches else None
+    except Exception:
+        return None
+
+
+def _suggest_map_key(m, name):
+    """Close matching key in map ``m``, or None (error-path only)."""
+    try:
+        import difflib
+        matches = difflib.get_close_matches(name, list(m.keys()), n=1, cutoff=0.6)
+        return matches[0] if matches else None
+    except Exception:
+        return None
+
+
 def _lookup_member(obj, key):
     if isinstance(obj, MSMap):
         if key in obj:
@@ -3566,11 +3608,16 @@ class Interpreter:
         return NULL
 
     def _iterate(self, iterable):
-        if isinstance(iterable, MSList):
+        t = type(iterable)
+        if t is MSList or t is list:
+            return list(iterable)
+        if t is str:
+            return list(iterable)
+        if isinstance(iterable, (MSList, list)):
             return list(iterable)
         if isinstance(iterable, str):
-            return [iterable[i] for i in range(len(iterable))]
-        if isinstance(iterable, MSMap):
+            return list(iterable)
+        if t is MSMap or isinstance(iterable, MSMap):
             out = []
             for k, v in iterable.items():
                 pair = MSMap()
@@ -3725,10 +3772,16 @@ class Interpreter:
     # avoiding a wrapper call per dispatch.
 
     def _ev_var(self, node, frame):
-        # Inlined eval_var: resolve the name through the scope chain and
-        # auto-invoke zero-arg function/intrinsic values referenced by bare
-        # name (a MiniScript language feature).
-        val = self.lookup_var_ref(node.name, frame)
+        # Inlined eval_var with the local-hit fast path open-coded: resolve
+        # the name through the scope chain and auto-invoke zero-arg
+        # function/intrinsic values referenced by bare name (a MiniScript
+        # language feature).  Falls back to lookup_var_ref only on a miss,
+        # so the scope walk / scope-name handling / suggestions stay in one
+        # place.
+        name = node.name
+        val = frame.vars.get(name, _NOT_FOUND)
+        if val is _NOT_FOUND:
+            val = self.lookup_var_ref(name, frame)
         tv = type(val)
         if tv is MSFunction or tv is MSIntrinsic:
             return self.invoke(val, [], frame, self_val=NULL)
@@ -3863,15 +3916,15 @@ class Interpreter:
         return self.invoke(fn, node.args, frame, self_val=self_val)
 
     def eval_binop(self, node, frame):
-        op = node.op
-        if op == "and":
+        c = node.code
+        if c == 1:                      # and
             left = self.eval(node.left, frame)
             fa = _prob(left)
             if fa == 0:
                 return 0
             right = self.eval(node.right, frame)
             return _abs_clamp01(fa * _prob(right))
-        if op == "or":
+        if c == 2:                      # or
             left = self.eval(node.left, frame)
             if _truly(left):
                 return 1
@@ -3887,15 +3940,16 @@ class Interpreter:
         # calls per operator).  Semantics match the slow path exactly:
         # _num normalises integral floats; division/modulo/pow mirror op_div
         # /op_mod/op_pow (incl. divide-by-zero -> inf/nan); comparisons match
-        # ms_eq/ms_cmp for numbers.
+        # ms_eq/ms_cmp for numbers.  Operator selection uses the int code
+        # precomputed on the node (see _BINOP_CODES).
         if _is_num(a) and _is_num(b):
-            if op == "+":
+            if c == 3:                  # +
                 return _num(a + b)
-            if op == "-":
+            if c == 4:                  # -
                 return _num(a - b)
-            if op == "*":
+            if c == 5:                  # *
                 return _num(a * b)
-            if op == "/":
+            if c == 6:                  # /
                 if b == 0:
                     if a > 0:
                         return math.inf
@@ -3903,11 +3957,11 @@ class Interpreter:
                         return -math.inf
                     return math.nan
                 return _num(a / b)
-            if op == "%":
+            if c == 7:                  # %
                 if b == 0:
                     return math.nan
                 return _num(math.fmod(a, b))
-            if op == "^":
+            if c == 8:                  # ^
                 try:
                     r = math.pow(a, b)
                 except (ValueError, OverflowError):
@@ -3915,19 +3969,19 @@ class Interpreter:
                 if r != r or r in (math.inf, -math.inf):
                     return r
                 return _num(r)
-            if op == "==":
+            if c == 9:
                 return 1 if a == b else 0
-            if op == "!=":
+            if c == 10:
                 return 1 if a != b else 0
-            if op == "<":
+            if c == 11:
                 return 1 if a < b else 0
-            if op == ">":
+            if c == 12:
                 return 1 if a > b else 0
-            if op == "<=":
+            if c == 13:
                 return 1 if a <= b else 0
-            if op == ">=":
+            if c == 14:
                 return 1 if a >= b else 0
-        return self.apply_binop(op, a, b)
+        return self.apply_binop(node.op, a, b)
 
     def apply_binop(self, op, a, b):
         if op == "+":
@@ -4256,7 +4310,10 @@ class Interpreter:
             # ``p = p.__isa`` until null (used by the deepIsa benchmark).
             if name == _ISA:
                 return NULL
-            raise RuntimeErr("Key Error: '{}' not found".format(name))
+            sug = _suggest_map_key(obj, name)
+            raise RuntimeErr(
+                "Key Error: '{}' not found".format(name)
+                + (" -- did you mean '{}'?".format(sug) if sug else ""))
         if t is MSList:
             ext = te["list"].get(name, _NOT_FOUND)
             if ext is not _NOT_FOUND:
@@ -4283,9 +4340,15 @@ class Interpreter:
             return f.vars.get(name, NULL)
         if t is PythonObject:
             raw = obj.raw
-            if not hasattr(raw, name):
-                raise RuntimeErr("AttributeError: '{}' has no attribute '{}'".format(obj.name, name))
-            return from_python(getattr(raw, name), name=name)
+            try:
+                attr = getattr(raw, name)
+            except AttributeError:
+                sug = _suggest_attr(raw, name)
+                raise RuntimeErr(
+                    "AttributeError: '{}' has no attribute '{}'".format(obj.name, name)
+                    + (" -- did you mean '{}'?".format(sug) if sug else ""),
+                    error_code="E_MEMBER")
+            return from_python(attr, name=name)
         if t is TypeMarker:
             ext = te[obj.name].get(name, _NOT_FOUND)
             if ext is not _NOT_FOUND:
@@ -4318,7 +4381,7 @@ class Interpreter:
             if i < 0:
                 i += n
             if i < 0 or i >= n:
-                raise RuntimeErr("Index Error (list index {} out of range)".format(idx), error_code="E_INDEX")
+                raise RuntimeErr("Index Error (list index {} out of range; length {})".format(idx, n), error_code="E_INDEX")
             return obj[i]
         if t is str:
             i = as_index(idx)
@@ -4326,7 +4389,7 @@ class Interpreter:
             if i < 0:
                 i += n
             if i < 0 or i >= n:
-                raise RuntimeErr("Index Error (string index {} out of range)".format(idx), error_code="E_INDEX")
+                raise RuntimeErr("Index Error (string index {} out of range; length {})".format(idx, n), error_code="E_INDEX")
             return obj[i]
         if t is MSMap:
             v = self._map_lookup(obj, idx if idx is not NULL else None)
@@ -4360,9 +4423,12 @@ class Interpreter:
 
     def invoke(self, fn, arg_nodes, frame, self_val=NULL, pre_eval=None):
         args = pre_eval if pre_eval is not None else [self.eval(a, frame) for a in arg_nodes]
-        if isinstance(fn, MSFunction):
+        # Exact-type dispatch first (identity compares, no MRO walk); the
+        # isinstance chain below still covers exotic subclasses.
+        tfn = type(fn)
+        if tfn is MSFunction:
             return self._call_user_function(fn, args, self_val)
-        if isinstance(fn, MSIntrinsic):
+        if tfn is MSIntrinsic:
             self_bind, bound = self._bind_intrinsic(fn, args, self_val)
             try:
                 self.call_stack.append(fn.name)
@@ -4372,7 +4438,7 @@ class Interpreter:
                 raise
             finally:
                 self.call_stack.pop()
-        if isinstance(fn, PythonObject):
+        if tfn is PythonObject:
             raw = fn.raw
             if callable(raw):
                 py_args = [to_python(a, self) for a in args]
@@ -4397,6 +4463,20 @@ class Interpreter:
         # Calling a non-function: 0 args -> itself, else error.
         if not args:
             return fn
+        if tfn is _Null:
+            raise RuntimeErr("Null Reference Exception: calling null", error_code="E_NULL")
+        if isinstance(fn, MSFunction):
+            return self._call_user_function(fn, args, self_val)
+        if isinstance(fn, MSIntrinsic):
+            self_bind, bound = self._bind_intrinsic(fn, args, self_val)
+            try:
+                self.call_stack.append(fn.name)
+                return fn.impl(self, self_bind, bound)
+            except MiniScriptError as e:
+                self._snapshot_stack(e)
+                raise
+            finally:
+                self.call_stack.pop()
         if fn is NULL:
             raise RuntimeErr("Null Reference Exception: calling null", error_code="E_NULL")
         raise RuntimeErr("Too Many Arguments (value is not a function)", error_code="E_CALL")
@@ -4404,16 +4484,23 @@ class Interpreter:
     def _call_user_function(self, fn, args, self_val):
         new_frame = Frame(outer=fn.closure, self_val=self_val)
         params = fn.params
-        if len(args) > len(params):
-            raise RuntimeErr("Too Many Arguments to function", error_code="E_ARITY")
+        nargs = len(args)
+        nparams = len(params)
+        if nargs > nparams:
+            raise RuntimeErr(
+                "Too Many Arguments to function{}: expected at most {}, got {}".format(
+                    " {}".format(fn.name) if fn.name else "",
+                    nparams, nargs),
+                error_code="E_ARITY")
+        fvars = new_frame.vars
         for i, (pname, default) in enumerate(params):
-            if i < len(args):
-                new_frame.vars[pname] = args[i]
+            if i < nargs:
+                fvars[pname] = args[i]
             elif default is not None:
                 # default expressions evaluate in the function's closure
-                new_frame.vars[pname] = self.eval(default, fn.closure)
+                fvars[pname] = self.eval(default, fn.closure)
             else:
-                new_frame.vars[pname] = NULL
+                fvars[pname] = NULL
         name = fn.name or "<function>"
         try:
             self.call_stack.append(name)
@@ -4452,7 +4539,10 @@ class Interpreter:
             # Python interop wrappers take all positional args as-is.
             return self_bind, list(explicit)
         if len(explicit) > len(pn):
-            raise RuntimeErr("Too Many Arguments to {}".format(intr.name), error_code="E_ARITY")
+            raise RuntimeErr(
+                "Too Many Arguments to {}: expected at most {}, got {}".format(
+                    intr.name, len(pn), len(explicit)),
+                error_code="E_ARITY")
         bound = []
         for i in range(len(pn)):
             if i < len(explicit):

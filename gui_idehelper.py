@@ -124,47 +124,53 @@ sum tan time toString upper val values version wait yield
 # methods (called after a dot).  Derived from gui.py's public surface.
 # ---------------------------------------------------------------------------
 GUI_FACTORIES = frozenset("""
-app bitmap boxSizer button calendar checkBox choice colourDialog colourPicker
-comboBox confirmBox datePicker dialog dirOpen dirPicker dpiInfo errorBox
-fileOpen filePicker fileSave flexGridSizer fontDialog fontPicker frame gauge
-grid gridSizer htmlWindow hyperlink image inputBox label listBox listCtrl
-markdownView menu menuBar messageBox multilineText notebook panel progressBar
-radioButton richText scintillaEditor scrolledWindow searchCtrl slider spinCtrl
-splitter staticLine statusBar tabs textField timePicker toggleButton toolBar
-treeCtrl webView widgets
+ ALIGN_BOTTOM ALIGN_CENTER ALIGN_CENTER_VERTICAL ALIGN_LEFT ALIGN_RIGHT
+ ALIGN_TOP ALL BORDER_DEFAULT BORDER_NONE BOTTOM CENTER EXPAND FIXED GAP GROW
+ LEFT PAD_L PAD_M PAD_S RIGHT SCALE SHAPED TOP app bitmap boxSizer button
+ calendar checkBox choice colourDialog colourPicker comboBox confirmBox
+ datePicker dialog dirOpen dirPicker dpiInfo errorBox fileOpen filePicker
+ fileSave flexGridSizer fontDialog fontPicker frame gauge getScale grid
+ gridSizer htmlWindow hyperlink image inputBox label listBox listCtrl
+ markdownView menu menuBar messageBox multilineText notebook panel
+ progressBar radioButton richText scaled_px scintillaEditor scrolledWindow
+ searchCtrl setScaleOverride slider spinCtrl splitter spreadsheet staticLine
+ statusBar tabs textField timePicker toggleButton toolBar treeCtrl webView
+ widgets
 """.split())
 
 GUI_METHODS = frozenset("""
-add addCheckTool addColumn addItem addMenu addPage addRow addSeparator addSpacer
-addStretchSpacer addSubMenu addTool appendCol appendItem appendItems appendLine
-appendMarkdown appendPage appendRow appendText applyBold applyItalic
-applyMiniScriptHighlight applyUnderline bind callAfter canGoBack canGoForward
-center checkItem clear clearAll close collapseAll createStatusBar delete
-deleteCol deleteRow destroy disable enable enableItem enableTool endModal exit
-expandAll fit focus getBitmap getCell getCellValue getColLabel getColour getCols
-getCount getDate getDescriptiveText getHeightLock getInsertionPoint getItems
-getLabel getLineCount getLineText getMarkdown getName getPageCount getPageTitle
-getParent getPath getPosition getRange getReadOnly getRowCount getRowLabel
-getRows getSashPosition getSelectedFont getSelectedRow getSelectedValue
-getSelection getSelectionRange getSize getString getStyle getText getTitle
-getToolState getURL getValue goBack goForward gotoLine hide iconize id
-insertRow isChecked isEditable isEnabled isIndeterminate isShown isVertical
-layout loadFile loadFromMap loadURL maximize on onActivate onCancel onCellChange
-onCellSelect onChange onChanged onClick onClose onDoubleClick onDpiChanged
-onEnter onIdle onLoaded onNavigate onResize onSearch onSelect pulse quit refresh
-reload removePage restore run runScript scrollToLine selectAll setBackground
-setBackgroundColour setBitmap setCell setCellColour setCellTextColour
-setColFormatFloat setColFormatNumber setColLabel setColSize setColour setDate
-setDescriptiveText setEditable setEnabled setFont setFontSize setForeground
-setGridLineColour setHeightLock setHtml setIndeterminate setInsertionPoint
-setLabel setLexer setLineNumbers setLineText setMarkdown setMaxLength setMenuBar
-setMinSize setName setPage setPageTitle setPanel setPosition setRange setReadOnly
-setRowLabel setRowSize setSashPosition setScaleMode setScrollRate setSelection
-setSelectionRange setSize setSizer setStatusText setTabWidth setText setTextColor
-setTitle setToolBar setToolBitmapSize setTooltip setValue setWrap show
-showCancelButton showColLabels showModal showRowLabels showSearchButton
-splitHorizontally splitVertically stop style toHtml toMap toggleTool unbind
-yield_
+ add addCheckTool addColumn addItem addMenu addPage addRow addSeparator
+ addSpacer addStretchSpacer addSubMenu addTool appendCol appendItem
+ appendItems appendLine appendMarkdown appendPage appendRow appendText
+ applyBold applyItalic applyMiniScriptHighlight applyUnderline bind callAfter
+ canGoBack canGoForward center checkItem clear clearAll close collapseAll
+ createStatusBar delete deleteCol deleteRow destroy disable enable enableItem
+ enableTool endModal exit expandAll fit focus getBitmap getCell getCellValue
+ getColLabel getColour getCols getColumnCount getCount getDate
+ getDescriptiveText getHeightLock getInsertionPoint getItems getLabel
+ getLineCount getLineText getMarkdown getName getPageCount getPageTitle
+ getParent getPath getPosition getRange getReadOnly getRowCount getRowLabel
+ getRows getSashPosition getSelectedFont getSelectedRow getSelectedValue
+ getSelection getSelectionRange getSize getString getStyle getText getTitle
+ getToolState getURL getValue goBack goForward gotoLine hide iconize id
+ insertRow isChecked isEditable isEnabled isIndeterminate isShown isVertical
+ layout loadFile loadFromMap loadURL maximize on onActivate onCancel
+ onCellChange onCellSelect onChange onChanged onClick onClose onColumnClick
+ onDoubleClick onDpiChanged onEnter onIdle onLoaded onNavigate onResize
+ onSearch onSelect pulse quit refresh reload removePage restore run runScript
+ scrollToLine selectAll selectRow setBackground setBackgroundColour setBitmap
+ setCell setCellColour setCellTextColour setColFormatFloat setColFormatNumber
+ setColLabel setColSize setColour setDate setDescriptiveText setEditable
+ setEnabled setFont setFontSize setForeground setGridLineColour setHeightLock
+ setHtml setIndeterminate setInsertionPoint setLabel setLexer setLineNumbers
+ setLineText setMarkdown setMaxLength setMaxSize setMenuBar setMinSize
+ setName setPage setPageTitle setPanel setPosition setRange setReadOnly
+ setRowLabel setRowSize setSashPosition setScaleMode setScrollRate
+ setSelection setSelectionRange setSize setSizer setStatusText setTabWidth
+ setText setTextColor setTitle setToolBar setToolBitmapSize setTooltip
+ setValue setWrap show showCancelButton showColLabels showModal showRowLabels
+ showSearchButton splitHorizontally splitVertically stop toHtml toMap
+ toggleTool unbind yield_
 """.split())
 
 
@@ -213,6 +219,8 @@ _IMPORT_RE = re.compile(r'import\s+(?:"([^"]+)"|([A-Za-z_][\w.]*))')
 _FROM_RE = re.compile(
     r'from\s+(?:"([^"]+)"|([A-Za-z_][\w.]*))\s+import\s+(.+)')
 _PYIMPORT_RE = re.compile(r'\bpyimport\s*\(\s*"([^"]+)"\s*\)')
+_IMPORT_LINE_RE = re.compile(
+    r'^.*(?:\bimport\b|\bpyimport\b).*$', re.MULTILINE)
 
 
 def collect_module_api(text):
@@ -261,6 +269,22 @@ def _is_ident_part(c):
     return c == "_" or (c.isalnum() and c.isascii())
 
 
+# Master token pattern.  Alternatives are ordered so the first match wins,
+# mirroring the original character-by-character scanner exactly:
+#   whitespace -> // comment -> "..." string -> number -> identifier
+#   -> two-char operator -> one-char operator; anything else falls through
+#   as a default-styled character.
+_TOKEN_RE = re.compile(
+    r'(?P<ws>[ \t\r\n]+)'
+    r'|(?P<comment>//[^\n]*)'
+    r'|(?P<string>"(?:[^"\\\n\r]|\\.|"")*"?)'
+    r'|(?P<number>\d+(?:\.\d+)?)'
+    r'|(?P<ident>[A-Za-z_][A-Za-z0-9_]*)'
+    r'|(?P<op2>==|!=|<=|>=|\+=|-=|\*=|/=|%=|\^=)'
+    r'|(?P<op1>[+\-*/%^()\[\]{}\,:.=<>@;])'
+)
+
+
 def tokenize_miniscript(text, keywords=MINISCRIPT_KEYWORDS,
                         builtins=MINISCRIPT_BUILTINS,
                         gui_factories=GUI_FACTORIES,
@@ -272,76 +296,41 @@ def tokenize_miniscript(text, keywords=MINISCRIPT_KEYWORDS,
     methods or module members; bare names are coloured as keywords / builtins
     / gui factories / module names.  This keeps plain variables named like
     common gui methods (``add`` / ``clear`` / ``count``) from being tinted.
+
+    The scan is regex-driven (one C-level match per token) instead of a
+    per-character Python loop -- several times faster on typical sources,
+    with identical token boundaries and after-dot behaviour.
     """
-    n = len(text)
-    i = 0
     after_dot = False
-    while i < n:
-        c = text[i]
-
-        # whitespace
-        if c in " \t\r\n":
-            j = i
-            while j < n and text[j] in " \t\r\n":
-                j += 1
-            yield (i, j - i, STYLE_DEFAULT)
-            i = j
+    pos = 0
+    for m in _TOKEN_RE.finditer(text):
+        start = m.start()
+        if start > pos:
+            # Characters no alternative matched (e.g. a lone '$') -- same as
+            # the scanner's "anything else" branch: default, reset after_dot.
+            for k in range(pos, start):
+                yield (k, 1, STYLE_DEFAULT)
+            after_dot = False
+        pos = m.end()
+        kind = m.lastgroup
+        if kind == "ws":
+            # whitespace keeps after_dot: `f . setTitle` still styles the
+            # member name (matching the original scanner).
+            yield (start, pos - start, STYLE_DEFAULT)
             continue
-
-        # // line comment (MiniScript has no block comments)
-        if c == "/" and i + 1 < n and text[i + 1] == "/":
-            j = i
-            while j < n and text[j] != "\n":
-                j += 1
-            yield (i, j - i, STYLE_COMMENT)
-            i = j
+        if kind == "comment":
+            yield (start, pos - start, STYLE_COMMENT)
             continue
-
-        # string literal "..." with "" doubling and \ escapes
-        if c == '"':
-            j = i + 1
-            while j < n:
-                ch = text[j]
-                if ch == "\n" or ch == "\r":
-                    break  # unterminated at line break
-                if ch == "\\":
-                    nxt = text[j + 1] if j + 1 < n else ""
-                    if nxt == "" or nxt == "\n" or nxt == "\r":
-                        break  # backslash at end of line -> string ends
-                    j += 2
-                    continue
-                if ch == '"':
-                    if j + 1 < n and text[j + 1] == '"':
-                        j += 2  # doubled quote -> literal "
-                        continue
-                    j += 1  # closing quote
-                    break
-                j += 1
-            yield (i, j - i, STYLE_STRING)
-            i = j
+        if kind == "string":
+            yield (start, pos - start, STYLE_STRING)
             after_dot = False
             continue
-
-        # number
-        if c.isdigit():
-            j = i
-            while j < n and text[j].isdigit():
-                j += 1
-            if j < n and text[j] == "." and j + 1 < n and text[j + 1].isdigit():
-                j += 1
-                while j < n and text[j].isdigit():
-                    j += 1
-            yield (i, j - i, STYLE_NUMBER)
-            i = j
+        if kind == "number":
+            yield (start, pos - start, STYLE_NUMBER)
             after_dot = False
             continue
-
-        # identifier
-        if _is_ident_start(c):
-            j = i
-            while j < n and _is_ident_part(text[j]):
-                j += 1
-            word = text[i:j]
+        if kind == "ident":
+            word = m.group()
             if after_dot:
                 # `gui.frame`, `f.setTitle`, `math.sqrt` -- member accesses.
                 # gui factories are reached via the `gui.` namespace, so they
@@ -361,28 +350,15 @@ def tokenize_miniscript(text, keywords=MINISCRIPT_KEYWORDS,
                     st = STYLE_MODULE_API
                 else:
                     st = STYLE_IDENTIFIER
-            yield (i, j - i, st)
-            i = j
+            yield (start, pos - start, st)
             after_dot = False
             continue
-
-        # operator (two-char first, then one-char)
-        two = text[i:i + 2]
-        if len(two) == 2 and two in TWO_CHAR_OPS:
-            yield (i, 2, STYLE_OPERATOR)
-            i += 2
-            after_dot = False
-            continue
-        if c in ONE_CHAR_OPS:
-            yield (i, 1, STYLE_OPERATOR)
-            i += 1
-            after_dot = (c == ".")
-            continue
-
-        # anything else -> default, advance one
-        yield (i, 1, STYLE_DEFAULT)
-        i += 1
-        after_dot = False
+        # op2 / op1
+        yield (start, pos - start, STYLE_OPERATOR)
+        after_dot = (kind == "op1" and text[start] == ".")
+    if pos < len(text):
+        for k in range(pos, len(text)):
+            yield (k, 1, STYLE_DEFAULT)
 
 
 # ---------------------------------------------------------------------------
@@ -512,8 +488,7 @@ class ScintillaCodeEditor:
             text = self._wx.GetText()
         except Exception:
             return ""
-        return "\n".join(ln for ln in text.splitlines()
-                         if "import" in ln or "pyimport" in ln)
+        return "\n".join(_IMPORT_LINE_RE.findall(text))
 
     def _refresh_module_api(self, force=False):
         sig = self._import_signature()
@@ -549,13 +524,29 @@ class ScintillaCodeEditor:
             stc.StartStyling(start_pos)
         except TypeError:
             stc.StartStyling(start_pos, 0xff)
+        # Batch adjacent same-style tokens into one SetStyling call -- the
+        # Scintilla round-trip dominates styling cost, and whitespace plus
+        # plain identifiers share STYLE_DEFAULT, so batching typically
+        # removes well over half the calls.
+        run_style = -1
+        run_len = 0
         for _pos, length, st in tokenize_miniscript(
                 text, MINISCRIPT_KEYWORDS, MINISCRIPT_BUILTINS,
                 GUI_FACTORIES, GUI_METHODS, self._module_api):
+            if st == run_style:
+                run_len += length
+                continue
+            if run_len:
+                try:
+                    stc.SetStyling(run_len, run_style)
+                except Exception:
+                    return
+            run_style, run_len = st, length
+        if run_len:
             try:
-                stc.SetStyling(length, st)
+                stc.SetStyling(run_len, run_style)
             except Exception:
-                break
+                pass
 
     def colouriseAll(self):
         """Force-restyling the whole document (e.g. after changing the text

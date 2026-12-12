@@ -59,7 +59,7 @@ import functools
 from miniscript import (
     MSList, MSMap, NULL,
     MiniScriptError, RuntimeErr, from_python, to_python,
-    MSFunction, MSIntrinsic,
+    MSFunction, MSIntrinsic, type_name, display,
 )
 
 
@@ -364,10 +364,35 @@ def truthy(v):
 
 
 def as_num(v, default=0):
-    if v is NULL: return default
-    if isinstance(v, bool): return int(v)
-    if isinstance(v, (int, float)): return v
-    return default
+    """Coerce a MiniScript value to a number for a GUI API argument.
+
+    NULL maps to *default*; numbers pass through; numeric strings (e.g.
+    from textField values) are converted.  Anything else raises a GUIError
+    naming the bad value and its type, instead of silently becoming 0 and
+    leaving the widget in a confusing state.
+    """
+    if v is NULL or v is None:
+        return default
+    t = type(v)
+    if t is int or t is float:
+        return v
+    if t is bool:
+        return int(v)
+    if t is str:
+        s = v.strip()
+        if not s:
+            return default
+        try:
+            f = float(s)
+        except ValueError:
+            raise GUIError(
+                "expected a number, got the string {!r}".format(v),
+                hint="convert with number(...) or val(...) first")
+        if f == int(f) and abs(f) < 1e15:
+            return int(f)
+        return f
+    raise GUIError(
+        "expected a number, got {} ({})".format(display(v), type(v).__name__))
 
 
 def as_str(v, default=""):
@@ -377,9 +402,12 @@ def as_str(v, default=""):
 
 
 def _wx_parent(p):
-    if isinstance(p, (MSWidget,)):
+    if isinstance(p, MSWidget):
         return p._wx
-    raise GUIError("expected a gui widget as parent")
+    raise GUIError(
+        "expected a gui widget as parent, got {}".format(type_name(p)),
+        hint="pass the wrapper returned by gui.frame()/gui.panel()/etc., "
+             "not the raw wx object")
 
 
 def _top_parent():
@@ -724,6 +752,7 @@ def _event_map():
         "spin":              "EVT_SPINCTRL",
         "listItemActivated": "EVT_LIST_ITEM_ACTIVATED",
         "listItemSelected":  "EVT_LIST_ITEM_SELECTED",
+        "listColClick":      "EVT_LIST_COL_CLICK",
         "treeItemActivated": "EVT_TREE_ITEM_ACTIVATED",
         "treeSelChanged":    "EVT_TREE_SEL_CHANGED",
         "notebookChanged":   "EVT_NOTEBOOK_PAGE_CHANGED",
@@ -733,7 +762,14 @@ def _event_map():
         "mouseUp":           "EVT_LEFT_UP",
         "mouseMove":         "EVT_MOTION",
         "rightClick":        "EVT_RIGHT_DOWN",
+        "middleClick":       "EVT_MIDDLE_DOWN",
+        "middleUp":          "EVT_MIDDLE_UP",
         "doubleClick":       "EVT_LEFT_DCLICK",
+        "wheel":             "EVT_MOUSEWHEEL",
+        "contextMenu":       "EVT_CONTEXT_MENU",
+        "updateUI":          "EVT_UPDATE_UI",
+        "maximize":          "EVT_MAXIMIZE",
+        "iconize":           "EVT_ICONIZE",
     }
     m = {}
     for name, attr in candidates.items():
@@ -758,87 +794,114 @@ def _debug_callback(fn, stage, *args):
             stage, fn, type(fn).__name__, args))
 
 
+# Bridge-callable classification cache: to_python() wraps MiniScript
+# functions as Python closures, and telling them apart from plain Python
+# callables requires a closure-cell scan -- keep that off the per-event
+# hot path by caching the verdict per callable object (the entry holds a
+# strong reference, which also keeps the id() key valid).
+_BRIDGE_KIND_CACHE = {}
+
+
+def _classify_python_callable(fn):
+    """Return True if *fn* is a to_python() bridge closure over a
+    MiniScript function/intrinsic (cached per callable)."""
+    key = id(fn)
+    entry = _BRIDGE_KIND_CACHE.get(key)
+    if entry is not None:
+        return entry[1]
+    kind = False
+    closure = getattr(fn, "__closure__", None)
+    if closure:
+        for cell in closure:
+            try:
+                content = cell.cell_contents
+            except ValueError:
+                continue
+            if isinstance(content, (MSFunction, MSIntrinsic)):
+                kind = True
+                break
+    _BRIDGE_KIND_CACHE[key] = (fn, kind)
+    return kind
+
+
 def _invoke_callback(fn, *args):
     """Call a MiniScript or Python callable with the interpreter.
-    
+
     Handles:
       - MSFunction / MSIntrinsic           -> _interp.call(fn, args)
       - Bridge function (from to_python)   -> call directly (it handles interp.call internally)
       - Python callable                    -> fn(*py_args) with conversion
       - NULL / None                        -> no-op
+
+    The MSFunction path is deliberately first and allocation-free: it is
+    what every ``bind "click", fn`` callback hits, and it runs on every
+    GUI event.
     """
-    if fn is NULL or fn is None:
+    tfn = type(fn)
+    if tfn is MSFunction or tfn is MSIntrinsic:
         if _CALLBACK_DEBUG:
-            sys.stderr.write("gui callback: fn is NULL/None, skipping\n")
-        return NULL
-    
-    _debug_callback(fn, "invoke", *args)
-    
-    # 1. Raw MiniScript function/intrinsic
-    if isinstance(fn, (MSFunction, MSIntrinsic)):
-        _debug_callback(fn, "MSFunction/Intrinsic path")
+            _debug_callback(fn, "MSFunction/Intrinsic path", *args)
         if _interp is None:
             raise GUIError("Interpreter not initialized for callback")
         try:
-            result = _interp.call(fn, list(args))
-            _debug_callback(fn, "MSFunction result", result)
-            return result
+            return _interp.call(fn, list(args))
         except Exception as e:
             sys.stderr.write("gui callback MSFunction error: {}\n".format(e))
             traceback.print_exc()
             raise
-    
-    # 2. Bridge function from to_python() -- detect by checking if it's a
-    #    function that closes over an MSFunction/MSIntrinsic
-    #    The bridge function signature: _bridge(*args) where args are Python objects
+    if fn is NULL or fn is None:
+        if _CALLBACK_DEBUG:
+            sys.stderr.write("gui callback: fn is NULL/None, skipping\n")
+        return NULL
+
+    if _CALLBACK_DEBUG:
+        _debug_callback(fn, "invoke", *args)
+
+    # 2. Bridge function from to_python() -- a closure over an
+    #    MSFunction/MSIntrinsic; verdict is cached per callable.
     if callable(fn):
-        # Check closure for MSFunction/MSIntrinsic
-        is_bridge = False
-        if hasattr(fn, '__closure__') and fn.__closure__:
-            for cell in fn.__closure__:
-                content = cell.cell_contents
-                if isinstance(content, (MSFunction, MSIntrinsic)):
-                    is_bridge = True
-                    _debug_callback(fn, "detected bridge function", content)
-                    break
-        
-        if is_bridge:
-            _debug_callback(fn, "bridge function path")
-            try:
-                # Bridge functions expect Python args; convert our MiniScript args to Python
+        is_bridge = _classify_python_callable(fn)
+        try:
+            if is_bridge:
+                if _CALLBACK_DEBUG:
+                    _debug_callback(fn, "bridge function path", *args)
+                # Bridge functions expect Python args; convert our
+                # MiniScript args to Python.
                 py_args = [to_python(a, _interp) for a in args]
                 result = fn(*py_args)
-                # Convert result back to MiniScript
                 if result is not None:
                     return from_python(result)
                 return NULL
-            except Exception as e:
-                sys.stderr.write("gui callback bridge error: {}\n".format(e))
-                traceback.print_exc()
-                raise GUIError("Bridge callback failed: {}".format(e))
-        
-        # 3. Regular Python callable (not a bridge)
-        _debug_callback(fn, "Python callable path")
-        try:
+            # 3. Regular Python callable (not a bridge)
+            if _CALLBACK_DEBUG:
+                _debug_callback(fn, "Python callable path", *args)
             py_args = [to_python(a, _interp) for a in args]
             result = fn(*py_args)
             if result is not None:
                 return from_python(result)
             return NULL
+        except GUIError:
+            raise
+        except MiniScriptError:
+            raise
         except Exception as e:
-            sys.stderr.write("gui callback Python error: {}\n".format(e))
+            sys.stderr.write("gui callback {} error: {}\n".format(
+                "bridge" if is_bridge else "Python", e))
             traceback.print_exc()
-            raise GUIError("Python callback failed: {}".format(e))
-    
+            raise GUIError("{} callback failed: {}".format(
+                "Bridge" if is_bridge else "Python", e))
+
     # 4. Fallback: try interp.call for any other MiniScript callable
-    _debug_callback(fn, "fallback interp.call path")
+    if _CALLBACK_DEBUG:
+        _debug_callback(fn, "fallback interp.call path", *args)
     if _interp is not None:
         try:
             return _interp.call(fn, list(args))
         except Exception as e:
             sys.stderr.write("gui callback fallback error: {}\n".format(e))
             traceback.print_exc()
-    
+            raise GUIError("gui callback failed: {}".format(e))
+
     raise GUIError("Cannot invoke callback: unknown callable type {}".format(type(fn)))
 
 
@@ -1041,6 +1104,7 @@ class MSFrame(MSWidget):
     def iconize(self):              self._wx.Iconize(True)
     def maximize(self):             self._wx.Maximize(True)
     def restore(self):              self._wx.Restore()
+    def setMaxSize(self, w, h):     self._wx.SetMaxSize(wx.Size(int(as_num(w)), int(as_num(h))))
 
     def setStatusText(self, s, number=0):
         self._wx.SetStatusText(as_str(s), int(as_num(number, 0)))
@@ -1301,6 +1365,11 @@ class MSTextField(MSWidget):
     def isEditable(self):       return 1 if self._wx.IsEditable() else 0
     def getInsertionPoint(self): return self._wx.GetInsertionPoint()
     def setInsertionPoint(self, pos): self._wx.SetInsertionPoint(int(as_num(pos)))
+    def getSelectionRange(self):
+        lo, hi = self._wx.GetSelection()
+        return MSList([lo, hi])
+    def setSelectionRange(self, start, end):
+        self._wx.SetSelection(int(as_num(start)), int(as_num(end)))
     def getRange(self, start, end):
         # Return the substring [start, end] of the control's text without
         # reading the whole document (wx.TextCtrl.GetRange), so callers like
@@ -1542,6 +1611,13 @@ class MSComboBox(MSWidget):
 
     def setSelection(self, i):  self._wx.SetSelection(int(as_num(i, -1)))
 
+    def getCount(self):         return self._wx.GetCount()
+    def getString(self, i):     return self._wx.GetString(int(as_num(i)))
+    def delete(self, i):        self._wx.Delete(int(as_num(i)))
+    def appendItems(self, items):
+        for s in _iter_items(items):
+            self._wx.Append(as_str(s))
+
     def getItems(self):
         return MSList([self._wx.GetString(i) for i in range(self._wx.GetCount())])
 
@@ -1669,6 +1745,17 @@ class MSListCtrl(MSWidget):
 
     def getSelectedRow(self):   return self._wx.GetFirstSelected()
     def deleteRow(self, row):   self._wx.DeleteItem(int(as_num(row)))
+    def getColumnCount(self):   return self._wx.GetColumnCount()
+    def setCell(self, row, col, value):
+        self._wx.SetItem(int(as_num(row)), int(as_num(col)), as_str(value))
+    def selectRow(self, row):
+        i = int(as_num(row, -1))
+        if i >= 0:
+            self._wx.Select(i)
+            self._wx.Focus(i)
+
+    def onColumnClick(self, fn):
+        self._bind_evt(wx.EVT_LIST_COL_CLICK, "listColClick", fn)
 
     def onSelect(self, fn):
         self._bind_evt(wx.EVT_LIST_ITEM_SELECTED, "listItemSelected", fn)
