@@ -425,10 +425,16 @@ fn render_desc(ui: &mut Ui, st: &SharedState, id: usize, d: Desc) {
                 .id_salt(("mstext_area", id))
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
+                    // Fill the pane vertically like a wx code editor instead
+                    // of collapsing to the height of the content.
+                    let avail_h = ui.available_height().max(80.0);
+                    let row_h = ui.text_style_height(&egui::TextStyle::Monospace);
+                    let rows = (avail_h / row_h).ceil().max(4.0) as usize;
                     let edit = egui::TextEdit::multiline(&mut t)
                         .code_editor()
                         .hint_text(hint)
-                        .desired_width(avail_w);
+                        .desired_width(avail_w)
+                        .desired_rows(rows);
                     let out = edit.show(ui);
                     let resp = out.response.clone();
                     if pending_focus {
@@ -669,29 +675,51 @@ fn render_desc(ui: &mut Ui, st: &SharedState, id: usize, d: Desc) {
                     }
                 }
             }
-            let (first_size, second_size) = if vertical {
-                let fh = (avail.y - sep) * sash;
-                (Vec2::new(avail.x, fh), Vec2::new(avail.x, (avail.y - sep) - fh))
+            // Budget the egui item-spacing around the separator, otherwise
+            // the second pane overflows the parent and gets clipped.
+            let sp = if vertical {
+                ui.spacing().item_spacing.y
             } else {
-                let fw = (avail.x - sep) * sash;
-                (Vec2::new(fw, avail.y), Vec2::new((avail.x - sep) - fw, avail.y))
+                ui.spacing().item_spacing.x
+            };
+            let (first_size, second_size) = if vertical {
+                let usable = (avail.y - sep - 2.0 * sp).max(40.0);
+                let fh = usable * sash;
+                (Vec2::new(avail.x, fh), Vec2::new(avail.x, usable - fh))
+            } else {
+                let usable = (avail.x - sep - 2.0 * sp).max(40.0);
+                let fw = usable * sash;
+                (Vec2::new(fw, avail.y), Vec2::new(usable - fw, avail.y))
             };
             let mut new_sash = sash;
             if let Some(f) = first {
                 ui.allocate_ui(first_size, |ui| render_inner(ui, st, f));
             }
             {
-                let (rect, _resp) = ui.allocate_exact_size(
+                let (rect, resp) = ui.allocate_exact_size(
                     if vertical { Vec2::new(avail.x, sep) } else { Vec2::new(sep, avail.y) },
                     Sense::drag(),
                 );
-                let drag = ui.ctx().input(|i| i.pointer.delta());
                 let total = if vertical { avail.y - sep } else { avail.x - sep };
-                if total > 1.0 {
-                    let d = if vertical { drag.y } else { drag.x };
+                // Only move the sash while the separator itself is dragged;
+                // plain pointer movement elsewhere must not resize panes.
+                if resp.dragged() && total > 1.0 {
+                    let d = if vertical { resp.drag_delta().y } else { resp.drag_delta().x };
                     new_sash = (sash + d / total).clamp(0.05, 0.95);
                 }
-                ui.painter().rect_filled(rect, 2.0, Color32::from_gray(90));
+                let col = if resp.dragged() {
+                    Color32::from_gray(150)
+                } else if resp.hovered() {
+                    Color32::from_gray(115)
+                } else {
+                    Color32::from_gray(90)
+                };
+                ui.painter().rect_filled(rect, 2.0, col);
+                if vertical {
+                    resp.on_hover_cursor(egui::CursorIcon::ResizeVertical);
+                } else {
+                    resp.on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
+                }
             }
             if let Some(s) = second {
                 ui.allocate_ui(second_size, |ui| render_inner(ui, st, s));
@@ -719,7 +747,8 @@ fn render_box(ui: &mut Ui, st: &SharedState, vertical: bool, items: Vec<SizerIte
                     .sum();
                 if it.flags & EXPAND != 0 && it.proportion > 0 && prop_sum > 0 {
                     let avail = ui.available_size();
-                    let h = avail.y / prop_sum as f32 * it.proportion as f32;
+                    let sp = ui.spacing().item_spacing.y;
+                    let h = avail.y / prop_sum as f32 * it.proportion as f32 - sp;
                     ui.allocate_ui(Vec2::new(avail.x, h.max(20.0)), |ui| {
                         render_inner(ui, st, it.widget)
                     });
@@ -739,7 +768,8 @@ fn render_box(ui: &mut Ui, st: &SharedState, vertical: bool, items: Vec<SizerIte
                     .sum();
                 if it.flags & EXPAND != 0 && it.proportion > 0 && prop_sum > 0 {
                     let avail = ui.available_size();
-                    let w = avail.x / prop_sum as f32 * it.proportion as f32;
+                    let sp = ui.spacing().item_spacing.x;
+                    let w = avail.x / prop_sum as f32 * it.proportion as f32 - sp;
                     ui.allocate_ui(Vec2::new(w.max(20.0), avail.y), |ui| {
                         render_inner(ui, st, it.widget)
                     });
