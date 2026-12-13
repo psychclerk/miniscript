@@ -28,6 +28,24 @@ fn print_err(path: &str, e: &ms_core::error::MsErr, src: &str) {
     }
 }
 
+/// True if the program imports the `gui` module. The Python interpreter
+/// always provides `gui`, so the native binary matches that behavior by
+/// enabling GUI mode automatically; scripts that never import `gui` keep
+/// running on the big-stack worker thread.
+fn wants_gui(src: &str) -> bool {
+    src.lines().any(|l| {
+        let rest = match l.trim_start().strip_prefix("import ") {
+            Some(r) => r,
+            None => return false,
+        };
+        let name: String = rest
+            .chars()
+            .take_while(|c| c.is_alphanumeric() || *c == '_')
+            .collect();
+        name == "gui"
+    })
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut gui = false;
@@ -38,7 +56,7 @@ fn main() -> ExitCode {
         match args[i].as_str() {
             "--gui" => gui = true,
             "--help" | "-h" => {
-                println!("usage: msrun program.ms [--gui]");
+                println!("usage: msrun program.ms [--gui] (gui auto-enabled for `import gui`)");
                 return ExitCode::from(0);
             }
             "-u" | "--unbuffered" => {
@@ -76,6 +94,7 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    let gui = gui || wants_gui(&src);
 
     // Run the interpreter on a worker thread with a large stack so deep
     // recursion hits the interpreter's MAX_DEPTH limit (a clean E_RECURSION
@@ -122,4 +141,17 @@ fn run_program(src: &str, script: &str, extra: &[String], gui: bool) -> Result<(
     let r = interp.borrow_mut().run(src);
     drop(interp);
     r
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn gui_import_detection() {
+        assert!(super::wants_gui("import gui\nx = 1"));
+        assert!(super::wants_gui("  import gui; gui.frame()"));
+        assert!(super::wants_gui("import gui as g"));
+        assert!(!super::wants_gui("import math\n// import gui"));
+        assert!(!super::wants_gui("import gui2"));
+        assert!(!super::wants_gui("x = \"import gui\""));
+    }
 }
