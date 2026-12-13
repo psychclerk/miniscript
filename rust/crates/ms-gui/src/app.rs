@@ -257,6 +257,7 @@ enum Desc {
         pending_range: Option<(i64, i64)>,
         pending_scroll: bool,
         pending_focus: bool,
+        line_nums: bool,
     },
     CheckBox(String, bool),
     Radio(String, bool),
@@ -306,6 +307,7 @@ fn describe(k: &Kind) -> Desc {
             pending_range,
             pending_scroll,
             pending_focus,
+            line_nums,
             ..
         } => Desc::MultiText {
             text: text.clone(),
@@ -318,6 +320,7 @@ fn describe(k: &Kind) -> Desc {
             pending_range: *pending_range,
             pending_scroll: *pending_scroll,
             pending_focus: *pending_focus,
+            line_nums: *line_nums,
         },
         Kind::CheckBox { text, checked, .. } => Desc::CheckBox(text.clone(), *checked),
         Kind::Radio { text, checked } => Desc::Radio(text.clone(), *checked),
@@ -434,9 +437,9 @@ fn render_desc(ui: &mut Ui, st: &SharedState, id: usize, d: Desc) {
             pending_range,
             pending_scroll,
             pending_focus,
+            line_nums,
         } => {
             let mut t = text.clone();
-            let avail_w = ui.available_width();
             ScrollArea::vertical()
                 .id_salt(("mstext_area", id))
                 .auto_shrink([false, false])
@@ -449,12 +452,70 @@ fn render_desc(ui: &mut Ui, st: &SharedState, id: usize, d: Desc) {
                     // exceeds the scroll area's own size (which would grow
                     // the widget past its pane and spawn a stray scrollbar).
                     let rows = ((avail_h - 12.0) / row_h).floor().max(4.0) as usize;
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::TOP), |ui| {
+                    let mut gutter = Rect::NOTHING;
+                    let font_id = ui
+                        .style()
+                        .text_styles
+                        .get(&egui::TextStyle::Monospace)
+                        .cloned()
+                        .unwrap_or_else(|| egui::FontId::monospace(14.0));
+                    if line_nums {
+                        let n = t.split('\n').count().max(1);
+                        let digits = (((n as f32).log10().floor() as usize) + 1).clamp(3, 5);
+                        let num_w = ui.fonts(|f| {
+                            f.layout_no_wrap("9".repeat(digits), font_id.clone(), Color32::WHITE)
+                                .size()
+                                .x
+                        });
+                        let gut_w = num_w.max(12.0) + 14.0;
+                        let (gr, _) = ui.allocate_exact_size(
+                            Vec2::new(gut_w, rows as f32 * row_h),
+                            Sense::hover(),
+                        );
+                        gutter = gr;
+                    }
+                    let avail_w = ui.available_width();
                     let edit = egui::TextEdit::multiline(&mut t)
                         .code_editor()
                         .hint_text(hint)
                         .desired_width(avail_w)
                         .desired_rows(rows);
                     let out = edit.show(ui);
+                    if line_nums && gutter.width() > 0.0 {
+                        let painter = ui.painter();
+                        painter.rect_filled(gutter, 0.0, ui.visuals().faint_bg_color);
+                        painter.line_segment(
+                            [
+                                gutter.right_top() + egui::vec2(-1.0, 0.0),
+                                gutter.right_bottom() + egui::vec2(-1.0, 0.0),
+                            ],
+                            egui::Stroke::new(1.0_f32, Color32::from_gray(80)),
+                        );
+                        // Number logical lines; a wrapped line occupies
+                        // several galley rows and gets only one number, so
+                        // numbers stay aligned with the code they label.
+                        let mut line_no = 1usize;
+                        let mut at_line_start = true;
+                        for row in out.galley.rows.iter() {
+                            if at_line_start {
+                                painter.text(
+                                    egui::Pos2::new(
+                                        gutter.right() - 8.0,
+                                        out.galley_pos.y + row.rect.min.y,
+                                    ),
+                                    egui::Align2::RIGHT_TOP,
+                                    line_no.to_string(),
+                                    font_id.clone(),
+                                    ui.visuals().weak_text_color(),
+                                );
+                            }
+                            at_line_start = row.ends_with_newline;
+                            if row.ends_with_newline {
+                                line_no += 1;
+                            }
+                        }
+                    }
                     if tracing() {
                         eprintln!("[multitext {}] avail_h={} rows={} resp.rect={:?} scroll_outer={:?}", id, avail_h, rows, out.response.rect, ui.max_rect());
                     }
@@ -527,6 +588,7 @@ fn render_desc(ui: &mut Ui, st: &SharedState, id: usize, d: Desc) {
                             st.borrow_mut().queue_call(f, vec![]);
                         }
                     }
+                    });
                 });
         }
         Desc::CheckBox(text, checked) => {
@@ -963,6 +1025,40 @@ mod tests {
                     eprintln!("splitter {} final sash {}", i, sash);
                 }
             }
+        }
+    }
+
+    #[test]
+    fn editor_gutter_renders_and_fits() {
+        let st: SharedState = Rc::new(RefCell::new(GuiState::new()));
+        let long = "x".repeat(200);
+        let mut body = String::new();
+        for i in 0..60 {
+            body.push_str(&format!("line {} {}\n", i, if i == 5 { long.clone() } else { String::new() }));
+        }
+        let root;
+        {
+            let mut s = st.borrow_mut();
+            let ed = s.add_widget(Kind::MultiText {
+                text: body, read_only: false, line_nums: true, tab_width: 4,
+                syntax: String::new(), hint: String::new(), on_change: None, binds: vec![],
+                sel_start: 0, sel_end: 0, pending_range: None, pending_scroll: false,
+                pending_focus: false,
+            });
+            let sz = s.add_widget(Kind::BoxSizer { vertical: true, items: vec![it(ed, 1, EXPAND)] });
+            root = s.add_widget(Kind::Panel { sizer: Some(sz), dialog: None });
+            s.root = Some(root);
+        }
+        let ctx = egui::Context::default();
+        for pass in 0..2 {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(900.0, 650.0))),
+                time: Some(pass as f64),
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                CentralPanel::default().show(ctx, |ui| render_inner(ui, &st, root));
+            });
         }
     }
 }
