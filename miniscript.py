@@ -1447,7 +1447,10 @@ class Parser:
                 return self.parse_for()
             if t.text == "return":
                 self.advance()
-                if self.peek().type in ("EOL", "EOF") or self.is_kw("else") or self.is_kw("else if"):
+                p = self.peek()
+                if p.type in ("EOL", "EOF", ",", "}", "]", ")") or (
+                    p.type == "KW" and p.text not in _EXPR_START_KWS
+                ) or self.is_kw("else") or self.is_kw("else if"):
                     return A.Return(None, t.line)
                 return A.Return(self.parse_expr(), t.line)
             if t.text == "break":

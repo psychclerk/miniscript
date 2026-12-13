@@ -111,8 +111,28 @@ impl GuiMethod {
         match name {
             "__ms_init__" | "setScaleOverride" | "setScaleOverride_" => Ok(Value::Null),
             "getScale" => Ok(Value::num(1.0)),
-            "dpiInfo" => Ok(Value::list(vec![Value::num(96.0), Value::num(96.0), Value::num(1.0)])),
-            "widgets" => Ok(Value::list(vec![])),
+            "dpiInfo" => {
+                let mut m = MapT::new();
+                m.insert(Value::str("scale"), Value::num(1.0));
+                m.insert(Value::str("dpi"), Value::num(96.0));
+                Ok(Value::map(m))
+            }
+            "widgets" => {
+                let names = [
+                    "frame", "dialog", "panel", "scrolledWindow", "label", "staticLine",
+                    "button", "toggleButton", "textField", "multilineText", "richText",
+                    "searchCtrl", "listBox", "listCtrl", "treeCtrl", "choice", "comboBox",
+                    "checkBox", "radioButton", "slider", "spinCtrl", "gauge", "progressBar",
+                    "notebook", "tabs", "splitter", "image", "bitmap", "htmlWindow",
+                    "hyperlink", "calendar", "datePicker", "colourPicker", "fontPicker",
+                    "dirPicker", "filePicker", "menuBar", "menu", "toolBar", "statusBar",
+                    "boxSizer", "gridSizer", "flexGridSizer", "messageBox", "errorBox",
+                    "confirmBox", "inputBox", "fileOpen", "fileSave", "dirOpen", "colourDialog",
+                    "fontDialog", "webView", "timePicker", "scintillaEditor", "grid",
+                    "spreadsheet", "markdownView", "setClipboard", "getClipboard", "dpiInfo",
+                ];
+                Ok(Value::list(names.iter().map(|n| Value::str(*n)).collect()))
+            }
             "frame" => {
                 let title = match args.first() {
                     None | Some(Value::Null) => "MiniScript".to_string(),
@@ -139,7 +159,12 @@ impl GuiMethod {
                 let id = st_call(&st, |s| {
                     let id = s.add_widget(Kind::Panel {
                         sizer: None,
-                        dialog: Some(DialogInfo { title, size: (w as f32, h as f32), open: true }),
+                        dialog: Some(DialogInfo {
+                            title,
+                            size: (w as f32, h as f32),
+                            open: true,
+                            kind: DialogKind::Custom,
+                        }),
                     });
                     s.dialogs.push(id);
                     id
@@ -193,7 +218,7 @@ impl GuiMethod {
                 });
                 Ok(wrap_widget(st, id))
             }
-            "multilineText" | "scintillaEditor" => {
+            "multilineText" | "scintillaEditor" | "richText" => {
                 let default = args.get(1).map(|v| GuiState::label_of(v)).unwrap_or_default();
                 let syntax = match args.get(2) {
                     None | Some(Value::Null) => "text".to_string(),
@@ -346,7 +371,12 @@ impl GuiMethod {
                 let _ = st_call(&st, |s| {
                     let dlg = s.add_widget(Kind::Panel {
                         sizer: None,
-                        dialog: Some(DialogInfo { title, size: (360.0, 150.0), open: true }),
+                        dialog: Some(DialogInfo {
+                            title,
+                            size: (360.0, 150.0),
+                            open: true,
+                            kind: DialogKind::Custom,
+                        }),
                     });
                     s.dialogs.push(dlg);
                     let sz = s.add_widget(Kind::BoxSizer { vertical: true, items: vec![] });
@@ -409,7 +439,197 @@ impl GuiMethod {
                     None => Value::str(""),
                 })
             }
-            "inputBox" => Ok(Value::Null),
+            "treeCtrl" => {
+                let id = st_call(&st, |s| {
+                    s.add_widget(Kind::Tree {
+                        children: vec![(String::new(), Vec::new())],
+                        sel: None,
+                        expanded: Vec::new(),
+                        on_select: None,
+                        on_activate: None,
+                    })
+                });
+                Ok(wrap_widget(st, id))
+            }
+            "spinCtrl" => {
+                let min = int_arg(&args, 1, 0);
+                let max = int_arg(&args, 2, 100);
+                let val = int_arg(&args, 3, 0).clamp(min, max);
+                let id = st_call(&st, |s| {
+                    s.add_widget(Kind::Spin { min, max, val, on_change: None })
+                });
+                Ok(wrap_widget(st, id))
+            }
+            "image" | "bitmap" => {
+                let path = args.get(1).map(|v| v.display()).unwrap_or_default();
+                let id = st_call(&st, |s| s.add_widget(Kind::ImageWidget { path }));
+                Ok(wrap_widget(st, id))
+            }
+            "hyperlink" => {
+                let text = args.get(1).map(|v| GuiState::label_of(v)).unwrap_or_default();
+                let url = args.get(2).map(|v| v.display()).unwrap_or_default();
+                let id = st_call(&st, |s| s.add_widget(Kind::Hyperlink { text, url }));
+                Ok(wrap_widget(st, id))
+            }
+            "calendar" => {
+                let now = today_ymd();
+                let id = st_call(&st, |s| {
+                    s.add_widget(Kind::Calendar { y: now.0, m: now.1, day: now.2 })
+                });
+                Ok(wrap_widget(st, id))
+            }
+            "datePicker" => {
+                let now = today_ymd();
+                let id = st_call(&st, |s| {
+                    s.add_widget(Kind::DatePicker { y: now.0, m: now.1, d: now.2, on_change: None })
+                });
+                Ok(wrap_widget(st, id))
+            }
+            "timePicker" => {
+                let now = now_hms();
+                let id = st_call(&st, |s| {
+                    s.add_widget(Kind::TimePicker { h: now.0, m: now.1, s: now.2, on_change: None })
+                });
+                Ok(wrap_widget(st, id))
+            }
+            "colourPicker" => {
+                let id = st_call(&st, |s| s.add_widget(Kind::ColourPicker { rgb: [0, 0, 0] }));
+                Ok(wrap_widget(st, id))
+            }
+            "fontPicker" => {
+                let id = st_call(&st, |s| {
+                    s.add_widget(Kind::FontPicker {
+                        face: "Ubuntu-Light".to_string(),
+                        size: 12.0,
+                        bold: false,
+                        italic: false,
+                    })
+                });
+                Ok(wrap_widget(st, id))
+            }
+            "dirPicker" => {
+                let path = args.get(1).map(|v| v.display()).unwrap_or_default();
+                let id = st_call(&st, |s| s.add_widget(Kind::DirPicker { path }));
+                Ok(wrap_widget(st, id))
+            }
+            "filePicker" => {
+                let path = args.get(1).map(|v| v.display()).unwrap_or_default();
+                let id = st_call(&st, |s| s.add_widget(Kind::FilePicker { path, save: false }));
+                Ok(wrap_widget(st, id))
+            }
+            "htmlWindow" | "markdownView" => {
+                let content = args.get(1).map(|v| v.display()).unwrap_or_default();
+                let markdown = name == "markdownView";
+                let id = st_call(&st, |s| {
+                    s.add_widget(Kind::HtmlView { content, markdown })
+                });
+                Ok(wrap_widget(st, id))
+            }
+            "grid" | "spreadsheet" => {
+                let rows = int_arg(&args, 1, 10).max(0) as usize;
+                let cols = int_arg(&args, 2, 5).max(0) as usize;
+                let id = st_call(&st, |s| {
+                    s.add_widget(Kind::GridView {
+                        rows,
+                        cols,
+                        cells: vec![vec![String::new(); cols]; rows],
+                        col_labels: Vec::new(),
+                        row_labels: Vec::new(),
+                        col_widths: Vec::new(),
+                        row_heights: Vec::new(),
+                        editable: true,
+                        on_cell_change: None,
+                        on_cell_select: None,
+                    })
+                });
+                Ok(wrap_widget(st, id))
+            }
+            "inputBox" => {
+                let prompt = args.first().map(|v| v.display()).unwrap_or_default();
+                let default = args.get(1).map(|v| GuiState::label_of(v)).unwrap_or_default();
+                let cb = args.get(2).cloned().unwrap_or(Value::Null);
+                let _ = st_call(&st, |s| {
+                    let dlg = s.add_widget(Kind::Panel {
+                        sizer: None,
+                        dialog: Some(DialogInfo {
+                            title: "Input".to_string(),
+                            size: (380.0, 160.0),
+                            open: true,
+                            kind: DialogKind::Prompt { prompt, text: default, cb: Some(cb) },
+                        }),
+                    });
+                    s.dialogs.push(dlg);
+                    Ok::<Value, Signal>(Value::Null)
+                });
+                Ok(Value::Null)
+            }
+            "dirOpen" => {
+                let dir = args.first().map(|v| v.display()).unwrap_or_default();
+                let picked = native_dir_dialog(&dir);
+                Ok(match picked {
+                    Some(p) => Value::str(p),
+                    None => Value::str(""),
+                })
+            }
+            "colourDialog" => {
+                let initial = args.first().cloned().unwrap_or(Value::Null);
+                let rgb = match &initial {
+                    Value::List(items) => {
+                        let c = |i: usize| -> u8 {
+                            items
+                                .borrow()
+                                .get(i)
+                                .map(|v| v.as_num())
+                                .unwrap_or(0.0)
+                                .clamp(0.0, 255.0) as u8
+                        };
+                        [c(0), c(1), c(2)]
+                    }
+                    _ => [0, 0, 0],
+                };
+                let cb = args.get(1).cloned().unwrap_or(Value::Null);
+                let _ = st_call(&st, |s| {
+                    let dlg = s.add_widget(Kind::Panel {
+                        sizer: None,
+                        dialog: Some(DialogInfo {
+                            title: "Choose a colour".to_string(),
+                            size: (360.0, 170.0),
+                            open: true,
+                            kind: DialogKind::Colour { rgb, cb: Some(cb), target: None },
+                        }),
+                    });
+                    s.dialogs.push(dlg);
+                    Ok::<Value, Signal>(Value::Null)
+                });
+                Ok(Value::Null)
+            }
+            "fontDialog" => {
+                let faces: Vec<String> = [
+                    "Ubuntu-Light", "Hack", "serif", "monospace", "proportional",
+                ]
+                .iter()
+                .map(|s| s.to_string())
+                .collect();
+                let cb = args.first().cloned().unwrap_or(Value::Null);
+                let _ = st_call(&st, |s| {
+                    let dlg = s.add_widget(Kind::Panel {
+                        sizer: None,
+                        dialog: Some(DialogInfo {
+                            title: "Choose a font".to_string(),
+                            size: (380.0, 240.0),
+                            open: true,
+                            kind: DialogKind::Font { faces, sel: 0, size: 12.0, bold: false, italic: false, cb: Some(cb), target: None },
+                        }),
+                    });
+                    s.dialogs.push(dlg);
+                    Ok::<Value, Signal>(Value::Null)
+                });
+                Ok(Value::Null)
+            }
+            "webView" => err(MsErr::new(
+                "E_GUI",
+                "webView is not available in the native Rust GUI (use htmlWindow for basic HTML)",
+            )),
             _ => err(MsErr::key(format!("gui has no function '{}'", name))),
         }
     }
@@ -419,7 +639,12 @@ impl GuiMethod {
         match name {
             "run" => {
                 let ptr: *mut Interp = interp;
-                app::run_app(st, ptr);
+                if let Err(m) = app::run_app(st, ptr) {
+                    err(MsErr::new(
+                        "E_GUI",
+                        &format!("{} (the script needs a graphical session)", m),
+                    ))?;
+                }
                 Ok(Value::Null)
             }
             "quit" | "close" | "exit" => {
@@ -577,6 +802,65 @@ fn clip_get() -> String {
     .unwrap_or_default()
 }
 
+pub fn date_map(y: i64, m: i64, d: i64) -> Value {
+    let mut m_ = MapT::new();
+    m_.insert(Value::str("year"), Value::num(y as f64));
+    m_.insert(Value::str("month"), Value::num(m as f64));
+    m_.insert(Value::str("day"), Value::num(d as f64));
+    Value::map(m_)
+}
+
+pub fn time_map(h: i64, m: i64, s: i64) -> Value {
+    let mut m_ = MapT::new();
+    m_.insert(Value::str("hour"), Value::num(h as f64));
+    m_.insert(Value::str("minute"), Value::num(m as f64));
+    m_.insert(Value::str("second"), Value::num(s as f64));
+    Value::map(m_)
+}
+
+pub fn colour_map(rgb: &[u8; 3]) -> Value {
+    let mut m = MapT::new();
+    m.insert(Value::str("r"), Value::num(rgb[0] as f64));
+    m.insert(Value::str("g"), Value::num(rgb[1] as f64));
+    m.insert(Value::str("b"), Value::num(rgb[2] as f64));
+    Value::map(m)
+}
+
+fn date_from_value(v: &Value) -> Option<(i64, i64, i64)> {
+    if let Value::Map(m) = v {
+        let get = |k: &str| -> i64 {
+            m.borrow()
+                .get(&Value::str(k))
+                .map(|x| x.as_num())
+                .unwrap_or(0.0) as i64
+        };
+        return Some((get("year"), get("month").clamp(1, 12), get("day").clamp(1, 31)));
+    }
+    let s = GuiState::label_of(v);
+    let parts: Vec<&str> = s.split('-').collect();
+    if parts.len() == 3 {
+        if let (Ok(y), Ok(m), Ok(d)) = (
+            parts[0].trim().parse::<i64>(),
+            parts[1].trim().parse::<i64>(),
+            parts[2].trim().parse::<i64>(),
+        ) {
+            return Some((y, m.clamp(1, 12), d.clamp(1, 31)));
+        }
+    }
+    None
+}
+
+fn ensure_grid(rows: &mut usize, cols: &mut usize, cells: &mut Vec<Vec<String>>) {
+    while cells.len() < *rows {
+        cells.push(vec![String::new(); *cols]);
+    }
+    for row in cells.iter_mut() {
+        while row.len() < *cols {
+            row.push(String::new());
+        }
+    }
+}
+
 fn push_undo_if_editable(k: &mut Kind) {
     if let Kind::MultiText { read_only, .. } = &*k {
         if *read_only {
@@ -646,6 +930,30 @@ impl WidgetMethod {
                     .unwrap_or(Value::Null)),
                 Some(Kind::ListCtrl { sel, .. }) => Ok(Value::num(sel.map(|i| i as f64).unwrap_or(-1.0))),
                 Some(Kind::Tabs { cur, .. }) => Ok(Value::num(*cur as f64)),
+                Some(Kind::Spin { val, .. }) => Ok(Value::num(*val as f64)),
+                Some(Kind::DatePicker { y, m, d, .. }) => Ok(date_map(*y, *m, *d)),
+                Some(Kind::TimePicker { h, m, s, .. }) => Ok(time_map(*h, *m, *s)),
+                Some(Kind::Calendar { y, m, day }) => Ok(date_map(*y, *m, *day)),
+                Some(Kind::ColourPicker { rgb }) => Ok(colour_map(rgb)),
+                Some(Kind::FontPicker { face, size, bold, italic }) => Ok(Value::str(format!(
+                    "{} {}pt{}{}", face, size, if *bold { " bold" } else { "" },
+                    if *italic { " italic" } else { "" }
+                ))),
+                Some(Kind::DirPicker { path }) | Some(Kind::FilePicker { path, .. }) => {
+                    Ok(Value::str(path.clone()))
+                }
+                Some(Kind::ImageWidget { path }) => Ok(Value::str(path.clone())),
+                Some(Kind::Tree { sel, .. }) => match sel {
+                    Some(p) => Ok(Value::str(p.clone())),
+                    None => Ok(Value::Null),
+                },
+                Some(k) => Ok(Value::str(get_text(k))),
+                None => err(MsErr::null("stale widget reference")),
+            }),
+            "getDate" => st_call(&st, |s| match s.get(id) {
+                Some(Kind::Calendar { y, m, day }) | Some(Kind::DatePicker { y, m, d: day, .. }) => {
+                    Ok(date_map(*y, *m, *day))
+                }
                 Some(k) => Ok(Value::str(get_text(k))),
                 None => err(MsErr::null("stale widget reference")),
             }),
@@ -663,6 +971,24 @@ impl WidgetMethod {
                             Kind::Toggle { on, .. } => *on = v.truth(),
                             Kind::Slider { val, .. } => *val = v.as_num(),
                             Kind::Gauge { val, max } => *val = v.as_num().clamp(0.0, *max),
+                            Kind::Spin { val, min, max, .. } => {
+                                *val = (v.as_num() as i64).clamp(*min, *max);
+                            }
+                            Kind::DirPicker { path } | Kind::FilePicker { path, .. } => {
+                                *path = t;
+                            }
+                            Kind::DatePicker { y, m, d, .. } => {
+                                if let Some((ny, nm, nd)) = date_from_value(&v) {
+                                    *y = ny;
+                                    *m = nm;
+                                    *d = nd;
+                                }
+                            }
+                            Kind::TimePicker { h, m, s, .. } => {
+                                *h = int_arg(&args, 0, *h).clamp(0, 23);
+                                *m = int_arg(&args, 1, *m).clamp(0, 59);
+                                *s = int_arg(&args, 2, *s).clamp(0, 59);
+                            }
                             Kind::ListBox { sel, .. } | Kind::ListCtrl { sel, .. } => {
                                 if let Value::Num(n) = v {
                                     *sel = Some(n as i64);
@@ -695,8 +1021,19 @@ impl WidgetMethod {
                                 *on_change = Some(f)
                             }
                             Kind::MultiText { on_change, .. } if change => *on_change = Some(f),
+                            Kind::Spin { on_change, .. }
+                            | Kind::DatePicker { on_change, .. }
+                            | Kind::TimePicker { on_change, .. }
+                                if change =>
+                            {
+                                *on_change = Some(f)
+                            }
+                            Kind::GridView { on_cell_change, .. } if name == "onChange" || name == "onChanged" => {
+                                *on_cell_change = Some(f)
+                            }
                             Kind::ListBox { on_select, on_activate, .. }
-                            | Kind::ListCtrl { on_select, on_activate, .. } => {
+                            | Kind::ListCtrl { on_select, on_activate, .. }
+                            | Kind::Tree { on_select, on_activate, .. } => {
                                 if name == "onSelect" {
                                     *on_select = Some(f);
                                 } else if name == "onActivate" {
@@ -760,7 +1097,29 @@ impl WidgetMethod {
                         items.push(t);
                         Ok(Value::Null)
                     }
-                    _ => err(MsErr::ty("addItem requires a listBox")),
+                    Some(Kind::Tree { children, .. }) => {
+                        let parent = t;
+                        let text = args.get(1).map(|v| GuiState::label_of(v)).unwrap_or_default();
+                        let key = if parent == "/" { String::new() } else { parent };
+                        if !children.iter().any(|(p, _)| *p == key) {
+                            children.push((key.clone(), Vec::new()));
+                        }
+                        for (p, kids) in children.iter_mut() {
+                            if *p == key {
+                                kids.push(text.clone());
+                            }
+                        }
+                        let path = if key.is_empty() {
+                            text
+                        } else {
+                            format!("{}/{}", key, text)
+                        };
+                        if !children.iter().any(|(p, _)| *p == path) {
+                            children.push((path.clone(), Vec::new()));
+                        }
+                        Ok(Value::str(path))
+                    }
+                    _ => err(MsErr::ty("addItem requires a listBox or treeCtrl")),
                 })
             }
             "setItems" => {
@@ -799,6 +1158,26 @@ impl WidgetMethod {
                     items.clear();
                     Ok(Value::Null)
                 }
+                Some(Kind::Tree { children, sel, expanded, .. }) => {
+                    children.clear();
+                    children.push((String::new(), Vec::new()));
+                    *sel = None;
+                    *expanded = Vec::new();
+                    Ok(Value::Null)
+                }
+                Some(Kind::HtmlView { content, .. }) => {
+                    *content = String::new();
+                    Ok(Value::Null)
+                }
+                Some(Kind::GridView { cells, row_labels, .. }) => {
+                    for row in cells.iter_mut() {
+                        for c in row.iter_mut() {
+                            *c = String::new();
+                        }
+                    }
+                    row_labels.clear();
+                    Ok(Value::Null)
+                }
                 _ => Ok(Value::Null),
             }),
             "getSelection" | "getSelectedRow" => st_call(&st, |s| match s.get(id) {
@@ -806,6 +1185,10 @@ impl WidgetMethod {
                     Ok(Value::num(sel.map(|i| i as f64).unwrap_or(-1.0)))
                 }
                 Some(Kind::Tabs { cur, .. }) => Ok(Value::num(*cur as f64)),
+                Some(Kind::Tree { sel, .. }) => match sel {
+                    Some(p) => Ok(Value::str(p.clone())),
+                    None => Ok(Value::Null),
+                },
                 _ => Ok(Value::num(-1.0)),
             }),
             "setSelection" => {
@@ -1434,6 +1817,360 @@ impl WidgetMethod {
                 st.borrow_mut().running = false;
                 Ok(Value::Null)
             }
+            "expandAll" => st_call(&st, |s| match s.get_mut(id) {
+                Some(Kind::Tree { children, expanded, .. }) => {
+                    *expanded = children
+                        .iter()
+                        .filter(|(p, kids)| !p.is_empty() && !kids.is_empty())
+                        .map(|(p, _)| p.clone())
+                        .collect();
+                    Ok(Value::Null)
+                }
+                _ => Ok(Value::Null),
+            }),
+            "collapseAll" => st_call(&st, |s| match s.get_mut(id) {
+                Some(Kind::Tree { expanded, .. }) => {
+                    expanded.clear();
+                    Ok(Value::Null)
+                }
+                _ => Ok(Value::Null),
+            }),
+            "setBitmap" => {
+                let p = args.first().map(|v| v.display()).unwrap_or_default();
+                st_call(&st, |s| match s.get_mut(id) {
+                    Some(Kind::ImageWidget { path }) => {
+                        *path = p;
+                        Ok(Value::Null)
+                    }
+                    _ => err(MsErr::ty("setBitmap requires an image widget")),
+                })
+            }
+            "getBitmap" => st_call(&st, |s| match s.get(id) {
+                Some(Kind::ImageWidget { path }) => Ok(Value::str(path.clone())),
+                _ => Ok(Value::str("")),
+            }),
+            "getURL" => st_call(&st, |s| match s.get(id) {
+                Some(Kind::Hyperlink { url, .. }) => Ok(Value::str(url.clone())),
+                _ => Ok(Value::str("")),
+            }),
+            "setURL" => {
+                let u = args.first().map(|v| v.display()).unwrap_or_default();
+                st_call(&st, |s| match s.get_mut(id) {
+                    Some(Kind::Hyperlink { url, .. }) => {
+                        *url = u;
+                        Ok(Value::Null)
+                    }
+                    _ => Ok(Value::Null),
+                })
+            }
+            "setDate" => st_call(&st, |s| match s.get_mut(id) {
+                Some(Kind::Calendar { y, m, day }) => {
+                    *y = int_arg(&args, 0, *y);
+                    *m = int_arg(&args, 1, *m).clamp(1, 12);
+                    *day = int_arg(&args, 2, *day).clamp(1, days_in_month(*y, *m));
+                    Ok(Value::Null)
+                }
+                _ => err(MsErr::ty("setDate requires a calendar")),
+            }),
+            "getColour" => st_call(&st, |s| match s.get(id) {
+                Some(Kind::ColourPicker { rgb }) => Ok(colour_map(rgb)),
+                _ => Ok(Value::Null),
+            }),
+            "setColour" => st_call(&st, |s| match s.get_mut(id) {
+                Some(Kind::ColourPicker { rgb }) => {
+                    *rgb = [
+                        int_arg(&args, 0, 0).clamp(0, 255) as u8,
+                        int_arg(&args, 1, 0).clamp(0, 255) as u8,
+                        int_arg(&args, 2, 0).clamp(0, 255) as u8,
+                    ];
+                    Ok(Value::Null)
+                }
+                _ => err(MsErr::ty("setColour requires a colourPicker")),
+            }),
+            "getSelectedFont" => st_call(&st, |s| match s.get(id) {
+                Some(Kind::FontPicker { face, size, bold, italic }) => {
+                    let mut m = MapT::new();
+                    m.insert(Value::str("face"), Value::str(face.clone()));
+                    m.insert(Value::str("pointSize"), Value::num(*size as f64));
+                    m.insert(Value::str("bold"), Value::num(*bold as i64 as f64));
+                    m.insert(Value::str("italic"), Value::num(*italic as i64 as f64));
+                    Ok(Value::map(m))
+                }
+                _ => Ok(Value::Null),
+            }),
+            "getPath" => st_call(&st, |s| match s.get(id) {
+                Some(Kind::DirPicker { path }) | Some(Kind::FilePicker { path, .. }) => {
+                    Ok(Value::str(path.clone()))
+                }
+                _ => Ok(Value::str("")),
+            }),
+            "setPath" => {
+                let p = args.first().map(|v| v.display()).unwrap_or_default();
+                st_call(&st, |s| match s.get_mut(id) {
+                    Some(Kind::DirPicker { path }) | Some(Kind::FilePicker { path, .. }) => {
+                        *path = p;
+                        Ok(Value::Null)
+                    }
+                    _ => Ok(Value::Null),
+                })
+            }
+            "setPage" | "setMarkdown" | "setHtml" => {
+                let c = args.first().map(|v| v.display()).unwrap_or_default();
+                st_call(&st, |s| match s.get_mut(id) {
+                    Some(Kind::HtmlView { content, markdown }) => {
+                        *content = c;
+                        if name == "setMarkdown" {
+                            *markdown = true;
+                        } else if name == "setHtml" || name == "setPage" {
+                            *markdown = name == "setPage" && *markdown;
+                        }
+                        Ok(Value::Null)
+                    }
+                    _ => err(MsErr::ty(&format!("{} requires an htmlWindow or markdownView", name))),
+                })
+            }
+            "appendPage" | "appendMarkdown" => {
+                let c = args.first().map(|v| v.display()).unwrap_or_default();
+                st_call(&st, |s| match s.get_mut(id) {
+                    Some(Kind::HtmlView { content, .. }) => {
+                        content.push_str(&c);
+                        Ok(Value::Null)
+                    }
+                    _ => Ok(Value::Null),
+                })
+            }
+            "toHtml" | "getMarkdown" => st_call(&st, |s| match s.get(id) {
+                Some(Kind::HtmlView { content, .. }) => Ok(Value::str(content.clone())),
+                _ => Ok(Value::str("")),
+            }),
+            "loadFile" => {
+                let p = args.first().map(|v| v.display()).unwrap_or_default();
+                st_call(&st, |s| match s.get_mut(id) {
+                    Some(Kind::HtmlView { content, .. }) => {
+                        *content = std::fs::read_to_string(&p).unwrap_or_default();
+                        Ok(Value::Null)
+                    }
+                    _ => Ok(Value::Null),
+                })
+            }
+            "setCell" => {
+                let r = int_arg(&args, 0, 0).max(0) as usize;
+                let c = int_arg(&args, 1, 0).max(0) as usize;
+                let v = args.get(2).map(|x| GuiState::label_of(x)).unwrap_or_default();
+                st_call(&st, |s| match s.get_mut(id) {
+                    Some(Kind::GridView { rows, cols, cells, .. }) => {
+                        ensure_grid(rows, cols, cells);
+                        if r < *rows && c < *cols {
+                            cells[r][c] = v;
+                        }
+                        Ok(Value::Null)
+                    }
+                    _ => err(MsErr::ty("setCell requires a grid")),
+                })
+            }
+            "getCellValue" => st_call(&st, |s| match s.get(id) {
+                Some(Kind::GridView { cells, .. }) => {
+                    let r = int_arg(&args, 0, 0).max(0) as usize;
+                    let c = int_arg(&args, 1, 0).max(0) as usize;
+                    Ok(Value::str(cells.get(r).and_then(|row| row.get(c)).cloned().unwrap_or_default()))
+                }
+                _ => Ok(Value::str("")),
+            }),
+            "setColLabel" | "setRowLabel" => {
+                let i = int_arg(&args, 0, 0).max(0) as usize;
+                let label = args.get(1).map(|v| GuiState::label_of(v)).unwrap_or_default();
+                st_call(&st, |s| match s.get_mut(id) {
+                    Some(Kind::GridView { col_labels, row_labels, .. }) => {
+                        let list = if name == "setColLabel" { col_labels } else { row_labels };
+                        while list.len() <= i {
+                            list.push(String::new());
+                        }
+                        list[i] = label;
+                        Ok(Value::Null)
+                    }
+                    _ => Ok(Value::Null),
+                })
+            }
+            "getColLabel" | "getRowLabel" => st_call(&st, |s| match s.get(id) {
+                Some(Kind::GridView { col_labels, row_labels, .. }) => {
+                    let i = int_arg(&args, 0, 0).max(0) as usize;
+                    let list = if name == "getColLabel" { col_labels } else { row_labels };
+                    Ok(Value::str(list.get(i).cloned().unwrap_or_default()))
+                }
+                _ => Ok(Value::str("")),
+            }),
+            "setColSize" | "setRowSize" => {
+                let i = int_arg(&args, 0, 0).max(0) as usize;
+                let size = num_arg(&args, 1, 60.0) as f32;
+                st_call(&st, |s| match s.get_mut(id) {
+                    Some(Kind::GridView { col_widths, row_heights, .. }) => {
+                        let list: &mut Vec<f32> = if name == "setColSize" {
+                            col_widths
+                        } else {
+                            row_heights
+                        };
+                        while list.len() <= i {
+                            list.push(0.0);
+                        }
+                        list[i] = size;
+                        Ok(Value::Null)
+                    }
+                    _ => Ok(Value::Null),
+                })
+            }
+            "appendRow" | "appendCol" => {
+                let n = int_arg(&args, 0, 1).max(1) as usize;
+                st_call(&st, |s| match s.get_mut(id) {
+                    Some(Kind::GridView { rows, cols, cells, .. }) => {
+                        if name == "appendRow" {
+                            for _ in 0..n {
+                                cells.push(vec![String::new(); *cols]);
+                                *rows += 1;
+                            }
+                        } else {
+                            for row in cells.iter_mut() {
+                                for _ in 0..n {
+                                    row.push(String::new());
+                                }
+                            }
+                            *cols += n;
+                        }
+                        Ok(Value::Null)
+                    }
+                    _ => err(MsErr::ty(&format!("{} requires a grid", name))),
+                })
+            }
+            "deleteRow" | "deleteCol" | "insertRow" => {
+                let i = int_arg(&args, 0, 0).max(0) as usize;
+                let n = int_arg(&args, 1, 1).max(1) as usize;
+                st_call(&st, |s| match s.get_mut(id) {
+                    Some(Kind::GridView { rows, cols, cells, .. }) => {
+                        if name == "deleteRow" {
+                            for _ in 0..n {
+                                if i < cells.len() {
+                                    cells.remove(i);
+                                    *rows = rows.saturating_sub(1);
+                                }
+                            }
+                        } else if name == "deleteCol" {
+                            for row in cells.iter_mut() {
+                                for _ in 0..n {
+                                    if i < row.len() {
+                                        row.remove(i);
+                                    }
+                                }
+                            }
+                            *cols = cols.saturating_sub(n);
+                        } else {
+                            for _ in 0..n {
+                                cells.insert(i.min(cells.len()), vec![String::new(); *cols]);
+                                *rows += 1;
+                            }
+                        }
+                        Ok(Value::Null)
+                    }
+                    _ => Ok(Value::Null),
+                })
+            }
+            "getRows" | "getCols" => st_call(&st, |s| match s.get(id) {
+                Some(Kind::GridView { rows, cols, .. }) => {
+                    Ok(Value::num(if name == "getRows" { *rows as f64 } else { *cols as f64 }))
+                }
+                _ => Ok(Value::num(0.0)),
+            }),
+            "setEditable" => {
+                let flag = args.first().map(|v| v.truth()).unwrap_or(true);
+                st_call(&st, |s| match s.get_mut(id) {
+                    Some(Kind::GridView { editable, .. }) => {
+                        *editable = flag;
+                        Ok(Value::Null)
+                    }
+                    _ => Ok(Value::Null),
+                })
+            }
+            "loadFromMap" => {
+                st_call(&st, |s| {
+                    if let Some(Kind::GridView { rows, cols, cells, col_labels, .. }) = s.get_mut(id) {
+                        if let Some(Value::Map(m)) = args.first() {
+                            let mut keys: Vec<String> = Vec::new();
+                            let mut data: Vec<Vec<String>> = Vec::new();
+                            let borrowed = m.borrow();
+                            for (k, v) in borrowed.iter() {
+                                keys.push(GuiState::label_of(k));
+                                let mut row = Vec::new();
+                                if let Value::List(inner) = v {
+                                    for item in inner.borrow().iter() {
+                                        row.push(GuiState::label_of(item));
+                                    }
+                                } else {
+                                    row.push(GuiState::label_of(v));
+                                }
+                                data.push(row);
+                            }
+                            drop(borrowed);
+                            let width = data.iter().map(|r| r.len()).max().unwrap_or(0);
+                            *cols = width;
+                            *rows = data.len();
+                            *cells = data;
+                            if keys.len() == width {
+                                *col_labels = keys;
+                            }
+                        }
+                    }
+                    Ok::<Value, Signal>(Value::Null)
+                })
+            }
+            "toMap" => st_call(&st, |s| match s.get(id) {
+                Some(Kind::GridView { cells, col_labels, cols, .. }) => {
+                    let mut m = MapT::new();
+                    for (r, row) in cells.iter().enumerate() {
+                        let key = col_labels
+                            .get(r)
+                            .cloned()
+                            .unwrap_or_else(|| format!("row{}", r));
+                        let _ = cols;
+                        m.insert(
+                            Value::str(key),
+                            Value::list(row.iter().map(|c| Value::str(c.clone())).collect()),
+                        );
+                    }
+                    Ok(Value::map(m))
+                }
+                _ => Ok(Value::Null),
+            }),
+            "onCellChange" | "onCellSelect" => {
+                let f = args.first().cloned().unwrap_or(Value::Null);
+                st_call(&st, |s| match s.get_mut(id) {
+                    Some(Kind::GridView { on_cell_change, on_cell_select, .. }) => {
+                        if name == "onCellChange" {
+                            *on_cell_change = Some(f);
+                        } else {
+                            *on_cell_select = Some(f);
+                        }
+                        Ok(Value::Null)
+                    }
+                    _ => Ok(Value::Null),
+                })
+            }
+            "setCellColour" | "setCellTextColour" | "setColFormatFloat" | "setColFormatNumber"
+            | "setGridLineColour" | "showRowLabels" | "showColLabels" => Ok(Value::Null),
+            "setRange" => {
+                let lo = int_arg(&args, 0, 0);
+                let hi = int_arg(&args, 1, 100);
+                st_call(&st, |s| match s.get_mut(id) {
+                    Some(Kind::Spin { min, max, val, .. }) => {
+                        *min = lo;
+                        *max = hi;
+                        *val = (*val).clamp(lo, hi);
+                        Ok(Value::Null)
+                    }
+                    Some(Kind::Gauge { max, .. }) => {
+                        *max = lo as f64;
+                        Ok(Value::Null)
+                    }
+                    _ => Ok(Value::Null),
+                })
+            }
             _ => err(MsErr::key(format!("widget has no method '{}'", name))),
         }
     }
@@ -1607,6 +2344,79 @@ impl HostObj for StatusBarObj {
 }
 
 // ---------------------------------------------------------- file dialogs ---
+
+fn today_ymd() -> (i64, i64, i64) {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let days = secs.div_euclid(86400);
+    // civil-from-days (Howard Hinnant's algorithm)
+    let z = days + 719468;
+    let era = z.div_euclid(146097);
+    let doe = z.rem_euclid(146097);
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    (if m <= 2 { y + 1 } else { y }, m, d)
+}
+
+fn now_hms() -> (i64, i64, i64) {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let s = secs.rem_euclid(86400);
+    (s / 3600, (s % 3600) / 60, s % 60)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn native_dir_dialog(dir: &str) -> Option<String> {
+    rfd::FileDialog::new()
+        .set_directory(dir)
+        .pick_folder()
+        .map(|p| p.to_string_lossy().to_string())
+}
+
+#[cfg(target_os = "linux")]
+fn native_dir_dialog(dir: &str) -> Option<String> {
+    for zen in [true, false] {
+        let mut cmd = if zen {
+            let mut c = std::process::Command::new("zenity");
+            c.arg("--file-selection").arg("--directory");
+            if !dir.is_empty() {
+                c.arg("--filename").arg(format!("{}/", dir));
+            }
+            c
+        } else {
+            let mut c = std::process::Command::new("kdialog");
+            c.arg("--getexistingdirectory").arg(dir);
+            c
+        };
+        cmd.stdin(std::process::Stdio::null());
+        if let Ok(out) = cmd.output() {
+            if out.status.success() {
+                let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                if !s.is_empty() {
+                    return Some(s);
+                }
+                return None;
+            }
+        }
+    }
+    None
+}
+
+pub fn native_dir_dialog_pub(dir: &str) -> Option<String> {
+    native_dir_dialog(dir)
+}
+
+pub fn native_file_dialog_pub(dir: &str, wildcard: &str, save: bool) -> Option<String> {
+    native_file_dialog(dir, wildcard, save)
+}
 
 fn parse_wildcard(wildcard: &str) -> Vec<(String, Vec<String>)> {
     let mut out = Vec::new();

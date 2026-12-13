@@ -25,7 +25,7 @@ pub struct MsApp {
     ptr: SendPtr,
 }
 
-pub fn run_app(st: SharedState, ptr: *mut Interp) {
+pub fn run_app(st: SharedState, ptr: *mut Interp) -> Result<(), String> {
     st.borrow_mut().running = true;
     let (title, size) = {
         let s = st.borrow();
@@ -38,11 +38,14 @@ pub fn run_app(st: SharedState, ptr: *mut Interp) {
         viewport: vp,
         ..Default::default()
     };
-    let _ = eframe::run_native(
+    // Surface event-loop/window-creation failures (no display, GL/driver
+    // problems) instead of exiting silently.
+    eframe::run_native(
         "MiniScript",
         opts,
         Box::new(move |_cc| Ok(Box::new(MsApp { st, ptr: SendPtr(ptr) }))),
-    );
+    )
+    .map_err(|e| format!("could not open the GUI window: {}", e))
 }
 
 fn parse_accel(combo: &str) -> Option<(egui::Key, bool, bool, bool)> {
@@ -171,14 +174,195 @@ impl eframe::App for MsApp {
                 }
             };
             let Some((title, size)) = info else { continue };
+            let kind = st.borrow().get(id).and_then(|k| match k {
+                Kind::Panel { dialog: Some(d), .. } => Some(d.kind.clone()),
+                _ => None,
+            });
+            let Some(kind) = kind else { continue };
+            let ok = false;
             let mut win_open = true;
-            Window::new(RichText::new(title).strong())
-                .open(&mut win_open)
-                .default_size(Vec2::new(size.0, size.1))
-                .resizable(true)
-                .show(ctx, |ui| {
-                    render_inner(ui, &st, id);
-                });
+            match kind {
+                DialogKind::Custom => {
+                    Window::new(RichText::new(title).strong())
+                        .open(&mut win_open)
+                        .default_size(Vec2::new(size.0, size.1))
+                        .resizable(true)
+                        .show(ctx, |ui| {
+                            render_inner(ui, &st, id);
+                        });
+                }
+                DialogKind::Colour { mut rgb, cb, target } => {
+                    let mut cancelled = false;
+                    let mut ok = false;
+                    Window::new(RichText::new(title).strong())
+                        .open(&mut win_open)
+                        .default_size(Vec2::new(size.0, size.1))
+                        .resizable(false)
+                        .show(ctx, |ui| {
+                            ui.add_space(6.0);
+                            ui.horizontal(|ui| {
+                                ui.label("Colour:");
+                                ui.color_edit_button_srgb(&mut rgb);
+                            });
+                            ui.add_space(8.0);
+                            ui.horizontal(|ui| {
+                                if ui.button("OK").clicked() {
+                                    ok = true;
+                                }
+                                if ui.button("Cancel").clicked() {
+                                    cancelled = true;
+                                }
+                            });
+                        });
+                    if ok {
+                        if let Some(t) = target {
+                            st.borrow_mut().get_mut(t).map(|k| match k {
+                                Kind::ColourPicker { rgb: c } => *c = rgb,
+                                _ => {}
+                            });
+                        }
+                        if let Some(f) = &cb {
+                            if !matches!(f, Value::Null) {
+                                let m = crate::objects::colour_map(&rgb);
+                                st.borrow_mut().queue_call(f.clone(), vec![m]);
+                            }
+                        }
+                    }
+                    st.borrow_mut().get_mut(id).map(|k| match k {
+                        Kind::Panel { dialog: Some(d), .. } => {
+                            d.kind = DialogKind::Colour { rgb, cb, target };
+                        }
+                        _ => {}
+                    });
+                    if cancelled {
+                        win_open = false;
+                    }
+                }
+                DialogKind::Font { faces, mut sel, size: mut fsize, mut bold, mut italic, cb, target } => {
+                    let mut cancelled = false;
+                    let mut ok = false;
+                    Window::new(RichText::new(title).strong())
+                        .open(&mut win_open)
+                        .default_size(Vec2::new(size.0, size.1))
+                        .resizable(false)
+                        .show(ctx, |ui| {
+                            ui.add_space(6.0);
+                            ui.horizontal(|ui| {
+                                ui.label("Family:");
+                                egui::ComboBox::from_id_salt(("fontdlg", id))
+                                    .selected_text(faces.get(sel).cloned().unwrap_or_default())
+                                    .show_ui(ui, |ui| {
+                                        for (i, f) in faces.iter().enumerate() {
+                                            ui.selectable_value(&mut sel, i, f.clone());
+                                        }
+                                    });
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label("Size:");
+                                ui.add(egui::DragValue::new(&mut fsize).speed(0.5).range(6.0..=96.0));
+                                ui.checkbox(&mut bold, "Bold");
+                                ui.checkbox(&mut italic, "Italic");
+                            });
+                            ui.add_space(8.0);
+                            ui.horizontal(|ui| {
+                                if ui.button("OK").clicked() {
+                                    ok = true;
+                                }
+                                if ui.button("Cancel").clicked() {
+                                    cancelled = true;
+                                }
+                            });
+                        });
+                    if ok {
+                        if let Some(t) = target {
+                            st.borrow_mut().get_mut(t).map(|k| match k {
+                                Kind::FontPicker { face, size: s, bold: b, italic: i } => {
+                                    *face = faces.get(sel).cloned().unwrap_or_default();
+                                    *s = fsize;
+                                    *b = bold;
+                                    *i = italic;
+                                }
+                                _ => {}
+                            });
+                        }
+                        if let Some(f) = &cb {
+                            if !matches!(f, Value::Null) {
+                                let mut m = ms_core::value::MapT::new();
+                                m.insert(
+                                    Value::str("face"),
+                                    Value::str(faces.get(sel).cloned().unwrap_or_default()),
+                                );
+                                m.insert(Value::str("pointSize"), Value::num(fsize as f64));
+                                m.insert(Value::str("bold"), Value::num(bold as i64 as f64));
+                                m.insert(Value::str("italic"), Value::num(italic as i64 as f64));
+                                st.borrow_mut().queue_call(f.clone(), vec![Value::map(m)]);
+                            }
+                        }
+                    }
+                    st.borrow_mut().get_mut(id).map(|k| match k {
+                        Kind::Panel { dialog: Some(d), .. } => {
+                            d.kind = DialogKind::Font { faces, sel, size: fsize, bold, italic, cb, target };
+                        }
+                        _ => {}
+                    });
+                    if cancelled {
+                        win_open = false;
+                    }
+                }
+                DialogKind::Prompt { prompt, mut text, cb } => {
+                    let mut cancelled = false;
+                    let mut ok = false;
+                    Window::new(RichText::new(title).strong())
+                        .open(&mut win_open)
+                        .default_size(Vec2::new(size.0, size.1))
+                        .resizable(false)
+                        .show(ctx, |ui| {
+                            ui.add_space(6.0);
+                            ui.label(prompt.clone());
+                            ui.add_space(4.0);
+                            let resp = ui.add(
+                                egui::TextEdit::singleline(&mut text)
+                                    .id_salt(("prompt", id))
+                                    .desired_width(f32::INFINITY),
+                            );
+                            if resp.lost_focus()
+                                && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                            {
+                                ok = true;
+                            }
+                            ui.add_space(8.0);
+                            ui.horizontal(|ui| {
+                                if ui.button("OK").clicked() {
+                                    ok = true;
+                                }
+                                if ui.button("Cancel").clicked() {
+                                    cancelled = true;
+                                }
+                            });
+                        });
+                    st.borrow_mut().get_mut(id).map(|k| match k {
+                        Kind::Panel { dialog: Some(d), .. } => {
+                            d.kind = DialogKind::Prompt { prompt: prompt.clone(), text: text.clone(), cb: cb.clone() };
+                        }
+                        _ => {}
+                    });
+                    if cancelled || ok {
+                        win_open = false;
+                    }
+                    if let Some(f) = &cb {
+                        if !matches!(f, Value::Null) {
+                            if ok {
+                                st.borrow_mut().queue_call(f.clone(), vec![Value::str(text.clone())]);
+                            } else if !win_open {
+                                st.borrow_mut().queue_call(f.clone(), vec![Value::Null]);
+                            }
+                        }
+                    }
+                }
+            }
+            if ok {
+                win_open = false;
+            }
             if !win_open {
                 st.borrow_mut().dialogs.retain(|&x| x != id);
             }
@@ -386,6 +570,35 @@ enum Desc {
     Tabs(Vec<String>, Vec<usize>, usize),
     Splitter(bool, f32, Option<usize>, Option<usize>, Option<f64>),
     ToolBar,
+    Tree {
+        children: Vec<(String, Vec<String>)>,
+        sel: Option<String>,
+        expanded: Vec<String>,
+        on_select: Option<Value>,
+        on_activate: Option<Value>,
+    },
+    Spin(i64, i64, i64, Option<Value>),
+    Image(String),
+    Hyperlink(String, String),
+    DatePicker(i64, i64, i64, Option<Value>),
+    TimePicker(i64, i64, i64, Option<Value>),
+    Calendar(i64, i64, i64),
+    ColourPicker([u8; 3]),
+    FontPicker(String, f32, bool, bool),
+    DirPicker(String),
+    FilePicker(String, bool),
+    HtmlView(String, bool),
+    GridView {
+        rows: usize,
+        cols: usize,
+        cells: Vec<Vec<String>>,
+        col_labels: Vec<String>,
+        row_labels: Vec<String>,
+        col_widths: Vec<f32>,
+        editable: bool,
+        on_cell_change: Option<Value>,
+        on_cell_select: Option<Value>,
+    },
 }
 
 fn describe(k: &Kind) -> Desc {
@@ -453,6 +666,48 @@ fn describe(k: &Kind) -> Desc {
             Desc::Splitter(*vertical, *sash, *first, *second, *pending_sash)
         }
         Kind::ToolBar { .. } => Desc::ToolBar,
+        Kind::Tree { children, sel, expanded, on_select, on_activate } => Desc::Tree {
+            children: children.clone(),
+            sel: sel.clone(),
+            expanded: expanded.clone(),
+            on_select: on_select.clone(),
+            on_activate: on_activate.clone(),
+        },
+        Kind::Spin { min, max, val, on_change } => Desc::Spin(*min, *max, *val, on_change.clone()),
+        Kind::ImageWidget { path } => Desc::Image(path.clone()),
+        Kind::Hyperlink { text, url } => Desc::Hyperlink(text.clone(), url.clone()),
+        Kind::DatePicker { y, m, d, on_change } => Desc::DatePicker(*y, *m, *d, on_change.clone()),
+        Kind::TimePicker { h, m, s, on_change } => Desc::TimePicker(*h, *m, *s, on_change.clone()),
+        Kind::Calendar { y, m, day } => Desc::Calendar(*y, *m, *day),
+        Kind::ColourPicker { rgb } => Desc::ColourPicker(*rgb),
+        Kind::FontPicker { face, size, bold, italic } => {
+            Desc::FontPicker(face.clone(), *size, *bold, *italic)
+        }
+        Kind::DirPicker { path } => Desc::DirPicker(path.clone()),
+        Kind::FilePicker { path, save } => Desc::FilePicker(path.clone(), *save),
+        Kind::HtmlView { content, markdown } => Desc::HtmlView(content.clone(), *markdown),
+        Kind::GridView {
+            rows,
+            cols,
+            cells,
+            col_labels,
+            row_labels,
+            col_widths,
+            editable,
+            on_cell_change,
+            on_cell_select,
+            ..
+        } => Desc::GridView {
+            rows: *rows,
+            cols: *cols,
+            cells: cells.clone(),
+            col_labels: col_labels.clone(),
+            row_labels: row_labels.clone(),
+            col_widths: col_widths.clone(),
+            editable: *editable,
+            on_cell_change: on_cell_change.clone(),
+            on_cell_select: on_cell_select.clone(),
+        },
     }
 }
 
@@ -990,7 +1245,452 @@ fn render_desc(ui: &mut Ui, st: &SharedState, id: usize, d: Desc) {
             }
         }
         Desc::ToolBar => {}
+        Desc::Tree { children, sel, expanded, on_select, on_activate } => {
+            render_tree(ui, st, id, children, sel, expanded, on_select, on_activate);
+        }
+        Desc::Spin(min, max, val, on_change) => {
+            let mut v = val;
+            let mut bumped = false;
+            ui.horizontal(|ui| {
+                if ui.button("\u{2212}").clicked() {
+                    v = (v - 1).max(min);
+                    bumped = true;
+                }
+                ui.add(egui::DragValue::new(&mut v).speed(1.0).range(min..=max));
+                if ui.button("+").clicked() {
+                    v = (v + 1).min(max);
+                    bumped = true;
+                }
+            });
+            if v != val || bumped {
+                st.borrow_mut().get_mut(id).map(|k| match k {
+                    Kind::Spin { val, .. } => *val = v,
+                    _ => {}
+                });
+                if let Some(f) = on_change {
+                    st.borrow_mut().queue_call(f, vec![Value::num(v as f64)]);
+                }
+            }
+        }
+        Desc::Image(path) => {
+            if path.is_empty() {
+                ui.weak("(no image)");
+            } else if let Some(tex) = load_image_texture(ui, id, &path) {
+                ui.add(egui::Image::from_texture(&tex).max_size(ui.available_size()));
+            } else {
+                ui.weak(format!("(cannot load {})", path));
+            }
+        }
+        Desc::Hyperlink(text, url) => {
+            if url.is_empty() {
+                ui.label(text);
+            } else {
+                ui.hyperlink_to(text, url);
+            }
+        }
+        Desc::DatePicker(y, m, d, on_change) => {
+            let (mut ny, mut nm, mut nd) = (y, m, d);
+            let mut changed = false;
+            ui.horizontal(|ui| {
+                if ui.add(egui::DragValue::new(&mut ny).range(1900..=2100)).changed() {
+                    changed = true;
+                }
+                ui.label("-");
+                if ui.add(egui::DragValue::new(&mut nm).range(1..=12)).changed() {
+                    changed = true;
+                }
+                ui.label("-");
+                let dim = days_in_month(ny, nm);
+                nd = nd.clamp(1, dim);
+                if ui.add(egui::DragValue::new(&mut nd).range(1..=dim)).changed() {
+                    changed = true;
+                }
+            });
+            if changed {
+                st.borrow_mut().get_mut(id).map(|k| match k {
+                    Kind::DatePicker { y, m, d, .. } => {
+                        *y = ny;
+                        *m = nm;
+                        *d = nd;
+                    }
+                    _ => {}
+                });
+                if let Some(f) = on_change {
+                    st.borrow_mut().queue_call(f, vec![]);
+                }
+            }
+        }
+        Desc::TimePicker(h, m, s, on_change) => {
+            let (mut nh, mut nm, mut ns) = (h, m, s);
+            let mut changed = false;
+            ui.horizontal(|ui| {
+                if ui.add(egui::DragValue::new(&mut nh).range(0..=23)).changed() {
+                    changed = true;
+                }
+                ui.label(":");
+                if ui.add(egui::DragValue::new(&mut nm).range(0..=59)).changed() {
+                    changed = true;
+                }
+                ui.label(":");
+                if ui.add(egui::DragValue::new(&mut ns).range(0..=59)).changed() {
+                    changed = true;
+                }
+            });
+            if changed {
+                st.borrow_mut().get_mut(id).map(|k| match k {
+                    Kind::TimePicker { h, m, s, .. } => {
+                        *h = nh;
+                        *m = nm;
+                        *s = ns;
+                    }
+                    _ => {}
+                });
+                if let Some(f) = on_change {
+                    st.borrow_mut().queue_call(f, vec![]);
+                }
+            }
+        }
+        Desc::Calendar(y, m, day) => {
+            render_calendar(ui, st, id, y, m, day);
+        }
+        Desc::ColourPicker(rgb) => {
+            let mut c = rgb;
+            let resp = ui.color_edit_button_srgb(&mut c);
+            if resp.changed() {
+                st.borrow_mut().get_mut(id).map(|k| match k {
+                    Kind::ColourPicker { rgb } => *rgb = c,
+                    _ => {}
+                });
+            }
+        }
+        Desc::FontPicker(face, size, bold, italic) => {
+            let label = format!("Font: {} {}pt{}{}", face, size, if bold { " bold" } else { "" }, if italic { " italic" } else { "" });
+            if ui.button(label).clicked() {
+                let mut s = st.borrow_mut();
+                let dlg = s.add_widget(Kind::Panel {
+                    sizer: None,
+                    dialog: Some(DialogInfo {
+                        title: "Choose a font".to_string(),
+                        size: (380.0, 240.0),
+                        open: true,
+                        kind: DialogKind::Font {
+                            faces: [
+                                "Ubuntu-Light", "Hack", "serif", "monospace", "proportional",
+                            ]
+                            .iter()
+                            .map(|s| s.to_string())
+                            .collect(),
+                            sel: 0,
+                            size,
+                            bold,
+                            italic,
+                            cb: None,
+                            target: Some(id),
+                        },
+                    }),
+                });
+                s.dialogs.push(dlg);
+            }
+        }
+        Desc::DirPicker(path) => {
+            ui.horizontal(|ui| {
+                if ui.button("Browse...").clicked() {
+                    let picked = crate::objects::native_dir_dialog_pub(&path);
+                    if let Some(p) = picked {
+                        st.borrow_mut().get_mut(id).map(|k| match k {
+                            Kind::DirPicker { path } => *path = p,
+                            _ => {}
+                        });
+                    }
+                }
+                ui.label(if path.is_empty() { "(no folder selected)" } else { path.as_str() });
+            });
+        }
+        Desc::FilePicker(path, save) => {
+            ui.horizontal(|ui| {
+                if ui.button("Browse...").clicked() {
+                    let picked = crate::objects::native_file_dialog_pub("", "", save);
+                    if let Some(p) = picked {
+                        st.borrow_mut().get_mut(id).map(|k| match k {
+                            Kind::FilePicker { path, .. } => *path = p,
+                            _ => {}
+                        });
+                    }
+                }
+                ui.label(if path.is_empty() { "(no file selected)" } else { path.as_str() });
+            });
+        }
+        Desc::HtmlView(content, markdown) => {
+            ScrollArea::vertical()
+                .id_salt(("htmlview", id))
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    let text = if markdown { content } else { strip_html(&content) };
+                    ui.set_min_width(ui.available_width());
+                    ui.label(RichText::new(if text.is_empty() { " ".to_string() } else { text }));
+                });
+        }
+        Desc::GridView { rows, cols, cells, col_labels, row_labels, col_widths, editable, on_cell_change, on_cell_select } => {
+            ScrollArea::both()
+                .id_salt(("gridview", id))
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    egui::Grid::new(("grid", id)).striped(true).show(ui, |ui| {
+                        let has_col_labels = col_labels.iter().any(|c| !c.is_empty());
+                        let has_row_labels = row_labels.iter().any(|r| !r.is_empty());
+                        if has_col_labels {
+                            if has_row_labels {
+                                ui.weak("");
+                            }
+                            for c in 0..cols {
+                                ui.weak(col_labels.get(c).cloned().unwrap_or_default());
+                            }
+                            ui.end_row();
+                        }
+                        for r in 0..rows.min(cells.len()) {
+                            if has_row_labels {
+                                ui.weak(row_labels.get(r).cloned().unwrap_or_default());
+                            }
+                            for c in 0..cols {
+                                let val = cells
+                                    .get(r)
+                                    .and_then(|row| row.get(c))
+                                    .cloned()
+                                    .unwrap_or_default();
+                                if editable {
+                                    let mut v = val;
+                                    let w = col_widths.get(c).copied().filter(|w| *w > 0.0).unwrap_or(70.0);
+                                    let resp = ui.add(
+                                        egui::TextEdit::singleline(&mut v)
+                                            .id_salt(("cell", id, r, c))
+                                            .desired_width(w),
+                                    );
+                                    if resp.changed() {
+                                        st.borrow_mut().get_mut(id).map(|k| match k {
+                                            Kind::GridView { cells, rows, cols, .. } => {
+                                                if r < *rows && c < *cols {
+                                                    if let Some(row) = cells.get_mut(r) {
+                                                        if let Some(cell) = row.get_mut(c) {
+                                                            *cell = v.clone();
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            _ => {}
+                                        });
+                                        if let Some(f) = &on_cell_change {
+                                            st.borrow_mut().queue_call(f.clone(), vec![]);
+                                        }
+                                    }
+                                    if resp.clicked() {
+                                        if let Some(f) = &on_cell_select {
+                                            st.borrow_mut().queue_call(f.clone(), vec![]);
+                                        }
+                                    }
+                                } else {
+                                    ui.label(val);
+                                }
+                            }
+                            ui.end_row();
+                        }
+                    });
+                });
+        }
     }
+}
+
+fn strip_html(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut in_tag = false;
+    for ch in s.chars() {
+        match ch {
+            '<' => in_tag = true,
+            '>' => in_tag = false,
+            c if !in_tag => out.push(c),
+            _ => {}
+        }
+    }
+    out
+}
+
+fn render_tree(
+    ui: &mut Ui,
+    st: &SharedState,
+    id: usize,
+    children: Vec<(String, Vec<String>)>,
+    sel: Option<String>,
+    expanded: Vec<String>,
+    on_select: Option<Value>,
+    on_activate: Option<Value>,
+) {
+    let map: std::collections::HashMap<String, Vec<String>> = children.into_iter().collect();
+    let roots = map.get("").cloned().unwrap_or_default();
+    ScrollArea::vertical()
+        .id_salt(("tree", id))
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            render_tree_level(ui, st, id, &map, "", &roots, &sel, &expanded, &on_select, &on_activate);
+        });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_tree_level(
+    ui: &mut Ui,
+    st: &SharedState,
+    id: usize,
+    map: &std::collections::HashMap<String, Vec<String>>,
+    parent: &str,
+    labels: &[String],
+    sel: &Option<String>,
+    expanded: &[String],
+    on_select: &Option<Value>,
+    on_activate: &Option<Value>,
+) {
+    for label in labels {
+        let path = if parent.is_empty() {
+            label.clone()
+        } else {
+            format!("{}/{}", parent, label)
+        };
+        let kids = map.get(&path).cloned().unwrap_or_default();
+        let has_kids = !kids.is_empty();
+        let open = expanded.iter().any(|p| p == &path);
+        ui.horizontal(|ui| {
+            ui.add_space((path.matches('/').count().saturating_sub(if parent.is_empty() { 0 } else { 1 }) * 14) as f32);
+            if has_kids {
+                let arrow = if open { "\u{25be}" } else { "\u{25b8}" };
+                if ui.small_button(arrow).clicked() {
+                    st.borrow_mut().get_mut(id).map(|k| match k {
+                        Kind::Tree { expanded, .. } => {
+                            if open {
+                                expanded.retain(|p| p != &path);
+                            } else {
+                                expanded.push(path.clone());
+                            }
+                        }
+                        _ => {}
+                    });
+                }
+            } else {
+                ui.add_space(24.0);
+            }
+            let text = RichText::new(label.clone());
+            let text = if sel.as_deref() == Some(path.as_str()) {
+                text.strong()
+            } else {
+                text
+            };
+            let resp = ui.selectable_label(sel.as_deref() == Some(path.as_str()), text);
+            if resp.clicked() {
+                st.borrow_mut().get_mut(id).map(|k| match k {
+                    Kind::Tree { sel, .. } => *sel = Some(path.clone()),
+                    _ => {}
+                });
+                if let Some(f) = on_select {
+                    st.borrow_mut().queue_call(f.clone(), vec![]);
+                }
+            }
+            if resp.double_clicked() {
+                if let Some(f) = on_activate {
+                    st.borrow_mut().queue_call(f.clone(), vec![]);
+                }
+            }
+        });
+        if has_kids && open {
+            render_tree_level(ui, st, id, map, &path, &kids, sel, expanded, on_select, on_activate);
+        }
+    }
+}
+
+fn render_calendar(ui: &mut Ui, st: &SharedState, id: usize, y: i64, m: i64, day: i64) {
+    let months = [
+        "January", "February", "March", "April", "May", "June", "July", "August",
+        "September", "October", "November", "December",
+    ];
+    ui.horizontal(|ui| {
+        if ui.button("<").clicked() {
+            let (ny, nm) = if m <= 1 { (y - 1, 12) } else { (y, m - 1) };
+            st.borrow_mut().get_mut(id).map(|k| match k {
+                Kind::Calendar { y, m, .. } => {
+                    *y = ny;
+                    *m = nm;
+                }
+                _ => {}
+            });
+        }
+        ui.label(RichText::new(format!("{} {}", months[(m.clamp(1, 12) - 1) as usize], y)).strong());
+        if ui.button(">").clicked() {
+            let (ny, nm) = if m >= 12 { (y + 1, 1) } else { (y, m + 1) };
+            st.borrow_mut().get_mut(id).map(|k| match k {
+                Kind::Calendar { y, m, .. } => {
+                    *y = ny;
+                    *m = nm;
+                }
+                _ => {}
+            });
+        }
+    });
+    egui::Grid::new(("calgrid", id)).striped(true).show(ui, |ui| {
+        for wd in ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"] {
+            ui.weak(wd);
+        }
+        ui.end_row();
+        let dim = days_in_month(y, m);
+        // weekday of the 1st (1970-01-01 was a Thursday; MiniScript-era math)
+        let a = (14 - m) / 12;
+        let yy = y - a;
+        let mm = m + 12 * a - 2;
+        let first = (1 + yy + yy / 4 - yy / 100 + yy / 400 + (31 * mm) / 12).rem_euclid(7);
+        // Zeller-like: 0=Sunday; convert to Monday-first index
+        let offset = (first + 6) % 7;
+        let mut col = 0usize;
+        for _ in 0..offset {
+            ui.weak("");
+            col += 1;
+        }
+        for dd in 1..=dim {
+            let lbl = format!("{}", dd);
+            let btn = if dd == day {
+                ui.button(RichText::new(lbl.clone()).strong())
+            } else {
+                ui.button(lbl.clone())
+            };
+            if btn.clicked() {
+                st.borrow_mut().get_mut(id).map(|k| match k {
+                    Kind::Calendar { day, .. } => *day = dd,
+                    _ => {}
+                });
+            }
+            col += 1;
+            if col % 7 == 0 {
+                ui.end_row();
+            }
+        }
+    });
+}
+
+thread_local! {
+    static TEX_CACHE: std::cell::RefCell<std::collections::HashMap<(usize, String), egui::TextureHandle>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+fn load_image_texture(ui: &Ui, id: usize, path: &str) -> Option<egui::TextureHandle> {
+    TEX_CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if let Some(tex) = cache.get(&(id, path.to_string())) {
+            return Some(tex.clone());
+        }
+        let bytes = std::fs::read(path).ok()?;
+        let img = image::load_from_memory(&bytes).ok()?;
+        let rgba = img.to_rgba8();
+        let size = [rgba.width() as usize, rgba.height() as usize];
+        let color = egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
+        let tex = ui
+            .ctx()
+            .load_texture(format!("image-{}", id), color, egui::TextureOptions::LINEAR);
+        cache.insert((id, path.to_string()), tex.clone());
+        Some(tex)
+    })
 }
 
 fn render_box(ui: &mut Ui, st: &SharedState, vertical: bool, items: Vec<SizerItem>) {

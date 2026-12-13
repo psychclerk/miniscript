@@ -3787,12 +3787,15 @@ def getClipboard():
         return ""
 
 
-def inputBox(prompt, default=""):
+def inputBox(prompt, default="", cb=NULL):
     _require_interp(); _require_wx()
     dlg = wx.TextEntryDialog(_top_parent(), as_str(prompt),
                              "Input", as_str(default))
-    val = dlg.GetValue() if dlg.ShowModal() == wx.ID_OK else ""
+    ok = dlg.ShowModal() == wx.ID_OK
+    val = dlg.GetValue() if ok else ""
     dlg.Destroy()
+    if cb is not NULL and cb is not None:
+        _invoke_callback(cb, [val if ok else NULL])
     return val
 
 

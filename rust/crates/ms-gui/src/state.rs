@@ -14,10 +14,37 @@ pub const ALIGN_CENTER: i64 = 64;
 pub const ALIGN_CENTER_VERTICAL: i64 = 128;
 pub const ALIGN_CENTER_HORIZONTAL: i64 = 256;
 
+/// Built-in dialog payloads rendered directly by the app (a "Custom" dialog
+/// is an ordinary panel whose children the script built).
+#[derive(Clone)]
+pub enum DialogKind {
+    Custom,
+    Colour {
+        rgb: [u8; 3],
+        cb: Option<Value>,
+        target: Option<usize>,
+    },
+    Font {
+        faces: Vec<String>,
+        sel: usize,
+        size: f32,
+        bold: bool,
+        italic: bool,
+        cb: Option<Value>,
+        target: Option<usize>,
+    },
+    Prompt {
+        prompt: String,
+        text: String,
+        cb: Option<Value>,
+    },
+}
+
 pub struct DialogInfo {
     pub title: String,
     pub size: (f32, f32),
     pub open: bool,
+    pub kind: DialogKind,
 }
 
 #[derive(Clone)]
@@ -152,6 +179,90 @@ pub enum Kind {
         second: Option<usize>,
         pending_sash: Option<f64>,
     },
+    Tree {
+        children: Vec<(String, Vec<String>)>,
+        sel: Option<String>,
+        expanded: Vec<String>,
+        on_select: Option<Value>,
+        on_activate: Option<Value>,
+    },
+    Spin {
+        min: i64,
+        max: i64,
+        val: i64,
+        on_change: Option<Value>,
+    },
+    ImageWidget {
+        path: String,
+    },
+    Hyperlink {
+        text: String,
+        url: String,
+    },
+    DatePicker {
+        y: i64,
+        m: i64,
+        d: i64,
+        on_change: Option<Value>,
+    },
+    TimePicker {
+        h: i64,
+        m: i64,
+        s: i64,
+        on_change: Option<Value>,
+    },
+    Calendar {
+        y: i64,
+        m: i64,
+        day: i64,
+    },
+    ColourPicker {
+        rgb: [u8; 3],
+    },
+    FontPicker {
+        face: String,
+        size: f32,
+        bold: bool,
+        italic: bool,
+    },
+    DirPicker {
+        path: String,
+    },
+    FilePicker {
+        path: String,
+        save: bool,
+    },
+    HtmlView {
+        content: String,
+        markdown: bool,
+    },
+    GridView {
+        rows: usize,
+        cols: usize,
+        cells: Vec<Vec<String>>,
+        col_labels: Vec<String>,
+        row_labels: Vec<String>,
+        col_widths: Vec<f32>,
+        row_heights: Vec<f32>,
+        editable: bool,
+        on_cell_change: Option<Value>,
+        on_cell_select: Option<Value>,
+    },
+}
+
+pub fn days_in_month(y: i64, m: i64) -> i64 {
+    match m {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            if (y % 4 == 0 && y % 100 != 0) || y % 400 == 0 {
+                29
+            } else {
+                28
+            }
+        }
+        _ => 31,
+    }
 }
 
 #[derive(Clone)]

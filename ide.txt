@@ -1134,16 +1134,17 @@ edGotoLine = function()
     if ed == null then
         return
     end if
-    ans = gui.inputBox("Go to line number:", "1")
-    if ans == null or ans == "" then
-        return
-    end if
-    n = val(ans)
-    if n == null or n < 1 then
-        return
-    end if
-    ed.gotoLine(n - 1)
-    ed.focus()
+    gui.inputBox("Go to line number:", "1", function(ans)
+        if ans == null or ans == "" then
+            return
+        end if
+        n = val(ans)
+        if n == null or n < 1 then
+            return
+        end if
+        ed.gotoLine(n - 1)
+        ed.focus()
+    end function)
 end function
 
 toggleLineNums = function()
