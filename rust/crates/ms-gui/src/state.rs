@@ -275,10 +275,16 @@ pub struct SizerItem {
 
 pub struct GuiState {
     pub widgets: Vec<Option<Kind>>,
-    pub queue: Vec<(Value, Vec<Value>)>,
+    pub queue: Vec<(Value, Vec<Value>, bool)>,
     pub idle: Option<Value>,
     pub idle_due: f64,
     pub running: bool,
+    /// Handler registered via `frame.onClose(fn)`; truthy return vetoes close.
+    pub on_close: Option<Value>,
+    /// A close-check callback is queued/running; further close requests wait.
+    pub close_pending: bool,
+    /// Close approved (handler returned falsy); bypass the hook from now on.
+    pub force_close: bool,
     pub title: String,
     pub size: (f32, f32),
     pub root: Option<usize>,
@@ -297,6 +303,9 @@ impl GuiState {
             idle: None,
             idle_due: 0.0,
             running: false,
+            on_close: None,
+            close_pending: false,
+            force_close: false,
             title: "MiniScript".to_string(),
             size: (900.0, 650.0),
             root: None,
@@ -325,7 +334,32 @@ impl GuiState {
         if matches!(f, Value::Null) {
             return;
         }
-        self.queue.push((f, args));
+        self.queue.push((f, args, false));
+    }
+
+    pub fn queue_close_check(&mut self, f: Value) {
+        self.queue.push((f, vec![], true));
+    }
+
+    /// Route a close request through the `onClose` hook when one is armed;
+    /// otherwise close immediately. Returns true when the close is deferred
+    /// to the queued handler.
+    pub fn request_close(&mut self) -> bool {
+        if self.force_close || self.close_pending {
+            self.running = false;
+            return false;
+        }
+        match self.on_close.clone() {
+            Some(f) => {
+                self.close_pending = true;
+                self.queue_close_check(f);
+                true
+            }
+            None => {
+                self.running = false;
+                false
+            }
+        }
     }
 
     pub fn label_of(id_val: &Value) -> String {

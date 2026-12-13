@@ -1082,15 +1082,27 @@ closeCurrentTab = function()
     end if
 end function
 
-exitApp = function()
+// Close guard: runs for both the window X button (f.onClose) and File >
+// Exit (f.close re-enters the same hook). Returns 1 to veto the close.
+appClose = function()
     for t in tabs
         if t.modified == 1 then
-            if gui.confirmBox("There are unsaved changes. Quit anyway?", "Exit") == 0 then
-                return
+            r = gui.choiceBox("Save changes to \"" + t.title + "\" before closing?", "Unsaved Changes", "Save,Continue without saving,Cancel")
+            if r == 0 then
+                nb.setSelection(tabs.indexOf(t))
+                saveFile()
+                if t.modified == 1 then
+                    return 1
+                end if
+            else if r == 2 then
+                return 1
             end if
-            break
         end if
     end for
+    return 0
+end function
+
+exitApp = function()
     f.close()
 end function
 
@@ -1211,16 +1223,17 @@ welcome = welcome + "print \"done\"" + NL_CH
 
 app = gui.app()
 f = gui.frame("MiniScript IDE", 1150, 780)
+f.onClose(@appClose)
 
 mb = gui.menuBar()
 mb.addMenu("File")
 mb.addItem("File", "New\tCtrl+N", @newFile)
 mb.addItem("File", "Open...\tCtrl+O", @openFile)
 mb.addItem("File", "Save\tCtrl+S", @saveFile)
-mb.addItem("File", "Save As...", @saveFileAs)
+mb.addItem("File", "Save As...\tCtrl+Shift+S", @saveFileAs)
 mb.addSeparator("File")
-mb.addItem("File", "Close Tab", @closeCurrentTab)
-mb.addItem("File", "Exit", @exitApp)
+mb.addItem("File", "Close Tab\tCtrl+W", @closeCurrentTab)
+mb.addItem("File", "Exit\tCtrl+Q", @exitApp)
 
 mb.addMenu("Edit")
 mb.addItem("Edit", "Undo\tCtrl+Z", @edUndo)

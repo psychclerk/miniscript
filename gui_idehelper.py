@@ -127,7 +127,7 @@ GUI_FACTORIES = frozenset("""
  ALIGN_BOTTOM ALIGN_CENTER ALIGN_CENTER_VERTICAL ALIGN_LEFT ALIGN_RIGHT
  ALIGN_TOP ALL BORDER_DEFAULT BORDER_NONE BOTTOM CENTER EXPAND FIXED GAP GROW
  LEFT PAD_L PAD_M PAD_S RIGHT SCALE SHAPED TOP app bitmap boxSizer button
- calendar checkBox choice colourDialog colourPicker comboBox confirmBox
+ calendar checkBox choice choiceBox colourDialog colourPicker comboBox confirmBox
  datePicker dialog dirOpen dirPicker dpiInfo errorBox fileOpen filePicker
  fileSave flexGridSizer fontDialog fontPicker frame gauge getScale grid
  gridSizer htmlWindow hyperlink image inputBox label listBox listCtrl

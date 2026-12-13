@@ -3756,6 +3756,32 @@ def confirmBox(msg, title="Confirm"):
     return 1 if r == wx.YES else 0
 
 
+def choiceBox(msg, title="Choose", buttons="OK,Cancel"):
+    _require_interp(); _require_wx()
+    labels = [s.strip() for s in as_str(buttons).split(",") if s.strip()]
+    if len(labels) < 2:
+        labels = ["OK", "Cancel"]
+    dlg = wx.Dialog(_top_parent(), title=as_str(title))
+    try:
+        top = wx.BoxSizer(wx.VERTICAL)
+        top.Add(wx.StaticText(dlg, label=as_str(msg)), 0, wx.ALL, 12)
+        row = wx.BoxSizer(wx.HORIZONTAL)
+        for i, lab in enumerate(labels):
+            b = wx.Button(dlg, wx.ID_ANY, lab)
+            b.Bind(wx.EVT_BUTTON, lambda evt, rc=i: dlg.EndModal(rc))
+            row.Add(b, 0, wx.ALL, 5)
+        top.Add(row, 0, wx.ALIGN_CENTRE | wx.ALL, 8)
+        dlg.SetSizerAndFit(top)
+        dlg.CentreOnScreen()
+        rc = dlg.ShowModal()
+    finally:
+        try:
+            dlg.Destroy()
+        except Exception:
+            pass
+    return rc if isinstance(rc, int) and 0 <= rc < len(labels) else -1
+
+
 def setClipboard(text):
     _require_interp(); _require_wx()
     try:
@@ -3943,7 +3969,7 @@ for _fname in (
     "htmlWindow", "hyperlink", "calendar", "datePicker", "colourPicker",
     "fontPicker", "dirPicker", "filePicker", "menuBar", "menu", "toolBar",
     "statusBar", "boxSizer", "gridSizer", "flexGridSizer", "messageBox",
-    "errorBox", "confirmBox", "inputBox", "fileOpen", "fileSave", "dirOpen",
+    "errorBox", "confirmBox", "choiceBox", "inputBox", "fileOpen", "fileSave", "dirOpen",
     "colourDialog", "fontDialog",
     "webView", "timePicker", "scintillaEditor",
     "grid", "spreadsheet", "markdownView",

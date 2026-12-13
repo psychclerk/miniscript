@@ -127,7 +127,7 @@ impl GuiMethod {
                     "hyperlink", "calendar", "datePicker", "colourPicker", "fontPicker",
                     "dirPicker", "filePicker", "menuBar", "menu", "toolBar", "statusBar",
                     "boxSizer", "gridSizer", "flexGridSizer", "messageBox", "errorBox",
-                    "confirmBox", "inputBox", "fileOpen", "fileSave", "dirOpen", "colourDialog",
+                    "confirmBox", "choiceBox", "inputBox", "fileOpen", "fileSave", "dirOpen", "colourDialog",
                     "fontDialog", "webView", "timePicker", "scintillaEditor", "grid",
                     "spreadsheet", "markdownView", "setClipboard", "getClipboard", "dpiInfo",
                 ];
@@ -436,6 +436,64 @@ impl GuiMethod {
                     Ok(Value::Null)
                 }
             }
+            "choiceBox" => {
+                let msg = args.first().map(|v| GuiState::label_of(v)).unwrap_or_default();
+                let title = match args.get(1) {
+                    None | Some(Value::Null) => "Choose".to_string(),
+                    Some(v) => v.display(),
+                };
+                let mut labels: Vec<String> = match args.get(2) {
+                    None | Some(Value::Null) => Vec::new(),
+                    Some(v) => v
+                        .display()
+                        .split(',')
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .collect(),
+                };
+                if labels.len() < 2 {
+                    labels = vec!["OK".to_string(), "Cancel".to_string()];
+                }
+                #[cfg(all(not(target_os = "linux"), feature = "native-dialogs"))]
+                {
+                    use rfd::MessageButtons;
+                    let dlg = rfd::MessageDialog::new()
+                        .set_title(&title)
+                        .set_description(&msg)
+                        .set_level(rfd::MessageLevel::Info);
+                    let dlg = if labels.len() == 2 {
+                        let a = labels[0].clone();
+                        let b = labels[1].clone();
+                        dlg.set_buttons(MessageButtons::OkCancelCustom(a, b))
+                    } else {
+                        let a = labels[0].clone();
+                        let b = labels[1].clone();
+                        let c = labels[2].clone();
+                        dlg.set_buttons(MessageButtons::YesNoCancelCustom(a, b, c))
+                    };
+                    let idx = match dlg.show() {
+                        rfd::MessageDialogResult::Custom(s) => labels
+                            .iter()
+                            .position(|b| *b == s)
+                            .map(|i| i as f64)
+                            .unwrap_or(-1.0),
+                        rfd::MessageDialogResult::Cancel => (labels.len() - 1) as f64,
+                        _ => -1.0,
+                    };
+                    Ok(Value::num(idx))
+                }
+                #[cfg(all(not(target_os = "linux"), not(feature = "native-dialogs")))]
+                {
+                    eprintln!("choiceBox: native dialogs disabled (build without the native-dialogs feature)");
+                    let _ = (msg, title, labels);
+                    Ok(Value::num(-1.0))
+                }
+                #[cfg(target_os = "linux")]
+                {
+                    let _ = (msg, title, labels);
+                    Ok(Value::Null)
+                }
+            }
             "fileOpen" | "fileSave" => {
                 let dir = args.first().map(|v| v.display()).unwrap_or_default();
                 let wildcard = args.get(1).map(|v| v.display()).unwrap_or_default();
@@ -653,7 +711,7 @@ impl GuiMethod {
                 Ok(Value::Null)
             }
             "quit" | "close" | "exit" => {
-                st.borrow_mut().running = false;
+                st.borrow_mut().request_close();
                 Ok(Value::Null)
             }
             "setTitle" => {
@@ -1831,7 +1889,12 @@ impl WidgetMethod {
                 }
             }
             "quit" | "close" => {
-                st.borrow_mut().running = false;
+                st.borrow_mut().request_close();
+                Ok(Value::Null)
+            }
+            "onClose" => {
+                let f = args.first().cloned().unwrap_or(Value::Null);
+                st.borrow_mut().on_close = if matches!(f, Value::Null) { None } else { Some(f) };
                 Ok(Value::Null)
             }
             "expandAll" => st_call(&st, |s| match s.get_mut(id) {

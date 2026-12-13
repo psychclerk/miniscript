@@ -150,6 +150,14 @@ impl MsApp {
         self.handle_accelerators(ctx);
         let st = self.st.clone();
 
+        let close_req = ctx.input(|i| i.viewport().close_requested());
+        if close_req {
+            let deferred = st.borrow_mut().request_close();
+            if deferred {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            }
+        }
+
         self.render_menu_bar(ctx);
         self.render_toolbar(ctx);
 
@@ -417,15 +425,37 @@ impl MsApp {
 
     fn drain(&mut self) {
         let st = self.st.clone();
-        let pending: Vec<(Value, Vec<Value>)> = st.borrow_mut().queue.drain(..).collect();
-        for (f, args) in pending {
+        let pending: Vec<(Value, Vec<Value>, bool)> = st.borrow_mut().queue.drain(..).collect();
+        for (f, args, close_check) in pending {
             let interp = unsafe { &mut *self.ptr.0 };
             match interp.call_value(&f, args) {
-                Ok(_) => {}
+                Ok(res) => {
+                    if close_check {
+                        let mut s = st.borrow_mut();
+                        s.close_pending = false;
+                        if !res.truth() {
+                            s.force_close = true;
+                            s.running = false;
+                        }
+                    }
+                }
                 Err(Signal::Err(e)) => {
                     interp.write_str(&format!("gui callback error: {}\n", e));
+                    if close_check {
+                        let mut s = st.borrow_mut();
+                        s.close_pending = false;
+                        s.force_close = true;
+                        s.running = false;
+                    }
                 }
-                Err(_) => {}
+                Err(_) => {
+                    if close_check {
+                        let mut s = st.borrow_mut();
+                        s.close_pending = false;
+                        s.force_close = true;
+                        s.running = false;
+                    }
+                }
             }
         }
     }
