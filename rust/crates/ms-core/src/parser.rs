@@ -219,7 +219,7 @@ impl Parser {
         self.stmt_start = true;
         let first = self.parse_expr()?;
         self.stmt_start = false;
-        for aug in ["+=", "-=", "*=", "/=", "%="] {
+        for aug in ["+=", "-=", "*=", "/=", "%=", "^="] {
             if self.is_op(aug) {
                 self.advance();
                 let rhs = self.parse_expr()?;
@@ -228,6 +228,7 @@ impl Parser {
                     "-=" => "-",
                     "*=" => "*",
                     "/=" => "/",
+                    "^=" => "^",
                     _ => "%",
                 };
                 return Ok(Stmt::AugAssign { target: first, op, value: rhs, line });
@@ -409,7 +410,9 @@ impl Parser {
                 break;
             }
             self.advance();
-            let right = self.parse_binary(prec + 1)?;
+            // `^` is right-associative: recurse with the same precedence.
+            let next_prec = if op == "^" { prec } else { prec + 1 };
+            let right = self.parse_binary(next_prec)?;
             left = if matches!(op, "==" | "!=" | "<" | ">" | "<=" | ">=" | "isa") {
                 // begin/extend a compare chain
                 let op2 = if op == "isa" { "isa" } else { op };

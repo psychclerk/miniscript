@@ -50,6 +50,9 @@ pub struct Interp {
     pub globals: Rc<Env>,
     pub out: RefCell<Box<dyn Write>>,
     pub native_modules: HashMap<String, Value>,
+    /// Type extensions: per-type member tables seeded by assigning to the
+    /// type objects (``string.repeat = function(n) ...``).
+    pub type_extensions: HashMap<String, HashMap<String, Value>>,
     pub rng: crate::mt19937::Mt19937,
     pub rng_seeded: bool,
     pub start: std::time::Instant,
@@ -71,6 +74,7 @@ impl Interp {
             globals: Env::new(None, true),
             out: RefCell::new(Box::new(std::io::stdout())),
             native_modules: HashMap::new(),
+            type_extensions: HashMap::new(),
             cur_line: None,
             source_lines: Vec::new(),
             call_stack: Vec::new(),
@@ -83,6 +87,17 @@ impl Interp {
         let rc = Rc::new(RefCell::new(it));
         rc.borrow_mut().self_rc = Some(rc.clone());
         intrinsics::install(&mut rc.borrow_mut());
+        {
+            let mut it = rc.borrow_mut();
+            if let Some(ts) = intrinsics::by_name("toString") {
+                for tn in ["number", "string", "list", "map"] {
+                    it.type_extensions
+                        .entry(tn.to_string())
+                        .or_default()
+                        .insert("toString".to_string(), Value::Intrinsic(ts.clone()));
+                }
+            }
+        }
         rc
     }
 
@@ -136,10 +151,20 @@ impl Interp {
             Value::Intrinsic(i) => (i.f)(self, Value::Null, args),
             Value::Func(c) => self.call_closure(c, args, selfv),
             Value::Foreign(h) => h.call(self, args),
-            v => err(MsErr::null(format!(
-                "Null Reference Exception: calling {}",
-                v.display()
-            ))),
+            // Calling a non-function: 0 args -> itself, else error
+            // (mirrors the Python interpreter's invoke()).
+            v => {
+                if args.is_empty() {
+                    Ok(v.clone())
+                } else if matches!(v, Value::Null) {
+                    err(MsErr::null("Null Reference Exception: calling null"))
+                } else {
+                    err(MsErr::new(
+                        "E_CALL",
+                        "Too Many Arguments (value is not callable)",
+                    ))
+                }
+            }
         }
     }
 
@@ -562,9 +587,8 @@ impl Interp {
                 }
                 match &f {
                     Value::Func(_) => {
-                        self.depth += 1;
+                        // depth is tracked once per call in call_closure
                         let r = self.call_value_inner(&f, argv, selfv);
-                        self.depth -= 1;
                         r
                     }
                     Value::Intrinsic(i) => {
@@ -711,11 +735,20 @@ impl Interp {
 
     // ---- member / index access ----
 
+    fn type_ext(&self, t: &str, name: &str) -> Option<Value> {
+        self.type_extensions
+            .get(t)
+            .and_then(|m| m.get(name).cloned())
+    }
+
     pub fn member_read(&mut self, o: &Value, name: &str) -> Res {
         match o {
             Value::Map(m) => {
                 let v = map_lookup(m, &Value::str(name))?;
                 if let Some(v) = v {
+                    return Ok(v);
+                }
+                if let Some(v) = self.type_ext("map", name) {
                     return Ok(v);
                 }
                 if let Some(i) = intrinsics::map_method(name) {
@@ -726,19 +759,41 @@ impl Interp {
                 }
                 err(MsErr::key(format!("Key Error: '{}' not found", name)))
             }
-            Value::List(_) => match intrinsics::list_method(name) {
-                Some(i) => Ok(Value::Intrinsic(i)),
-                None => err(MsErr::key(format!("Key Error: '{}' not found in list", name))),
-            },
-            Value::Str(_) => match intrinsics::string_method(name) {
-                Some(i) => Ok(Value::Intrinsic(i)),
-                None => err(MsErr::key(format!("Key Error: '{}' not found in string", name))),
-            },
+            Value::List(_) => {
+                if let Some(v) = self.type_ext("list", name) {
+                    return Ok(v);
+                }
+                match intrinsics::list_method(name) {
+                    Some(i) => Ok(Value::Intrinsic(i)),
+                    None => err(MsErr::key(format!("Key Error: '{}' not found in list", name))),
+                }
+            }
+            Value::Str(_) => {
+                if let Some(v) = self.type_ext("string", name) {
+                    return Ok(v);
+                }
+                match intrinsics::string_method(name) {
+                    Some(i) => Ok(Value::Intrinsic(i)),
+                    None => err(MsErr::key(format!("Key Error: '{}' not found in string", name))),
+                }
+            }
             Value::Num(_) => {
+                if let Some(v) = self.type_ext("number", name) {
+                    return Ok(v);
+                }
                 if name == "toString" {
                     return Ok(Value::Intrinsic(intrinsics::by_name("toString").unwrap()));
                 }
                 err(MsErr::key(format!("Key Error: '{}' not found in number", name)))
+            }
+            Value::Type(t) => {
+                if let Some(v) = self.type_ext(t, name) {
+                    return Ok(v);
+                }
+                err(MsErr::key(format!(
+                    "Key Error: '{}' not found on type {}",
+                    name, t
+                )))
             }
             Value::Foreign(h) => h.get_member(self, name),
             Value::Null => err(MsErr::null(
@@ -767,6 +822,13 @@ impl Interp {
 
     pub fn set_member(&mut self, o: &Value, name: &str, v: Value) -> Result<(), Signal> {
         match o {
+            Value::Type(t) => {
+                self.type_extensions
+                    .entry(t.to_string())
+                    .or_default()
+                    .insert(name.to_string(), v);
+                Ok(())
+            }
             Value::Map(m) => {
                 m.borrow_mut().insert(Value::str(name), v);
                 Ok(())

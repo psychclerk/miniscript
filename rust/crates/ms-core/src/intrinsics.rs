@@ -35,6 +35,33 @@ pub fn install(interp: &mut Interp) {
             interp.globals.set_local(name, Value::Intrinsic(i.clone()));
         }
     });
+    let color = get_many(&[
+        "reset", "bold", "dim", "underline", "blink", "reverse", "hidden",
+        "black", "red", "green", "yellow", "blue", "magenta", "cyan", "white",
+        "bgBlack", "bgRed", "bgGreen", "bgYellow", "bgBlue", "bgMagenta", "bgCyan", "bgWhite",
+        "brightBlack", "brightRed", "brightGreen", "brightYellow", "brightBlue",
+        "brightMagenta", "brightCyan", "brightWhite",
+        "bgBrightBlack", "bgBrightRed", "bgBrightGreen", "bgBrightYellow", "bgBrightBlue",
+        "bgBrightMagenta", "bgBrightCyan", "bgBrightWhite",
+        "fg256", "bg256", "fgRgb", "bgRgb",
+    ]);
+    interp.globals.set_local("color", color);
+}
+
+fn get_many(names: &[&str]) -> Value {
+    let mut m = crate::value::MapT::new();
+    for n in names {
+        let mut reg_name = String::from("color");
+        let mut ch = n.chars();
+        if let Some(c) = ch.next() {
+            reg_name.extend(c.to_uppercase());
+            reg_name.push_str(ch.as_str());
+        }
+        if let Some(i) = by_name(&reg_name) {
+            m.insert(Value::str(*n), Value::Intrinsic(i));
+        }
+    }
+    Value::map(m)
 }
 
 pub fn by_name(name: &str) -> Option<Rc<Intrinsic>> {
@@ -657,6 +684,10 @@ fn f_insert(i: &mut Interp, sv: Value, a: Vec<Value>) -> Res {
     let off = if matches!(sv, Value::Null) { 1usize } else { 0usize };
     let index = a.get(off).cloned().ok_or_else(|| Signal::Err(crate::error::MsErr::ty("insert: index argument required")))?;
     let value = a.get(off + 1).cloned().unwrap_or(Value::Null);
+    if let Value::Map(m) = &s {
+        m.borrow_mut().insert(index, value);
+        return Ok(s.clone());
+    }
     let idx = want_num(&index, "insert")? as i64;
     match &s {
         Value::List(l) => {

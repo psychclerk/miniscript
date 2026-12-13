@@ -91,7 +91,11 @@ pub fn lex(src: &str) -> Result<Vec<Token>, LexErr> {
                 i += 1;
             }
             let word: String = chars[start..i].iter().collect();
-            if let Some(k) = KEYWORDS.iter().find(|k| **k == word) {
+            if word == "elseif" {
+                out.push(Token { tok: Tok::Kw("else"), line });
+                out.push(Token { tok: Tok::Kw("if"), line });
+            sp = false;
+            } else if let Some(k) = KEYWORDS.iter().find(|k| **k == word) {
                 out.push(Token { tok: Tok::Kw(k), line });
             sp = false;
             } else {
@@ -102,7 +106,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>, LexErr> {
         }
         // operators (longest match first)
         const OPS: &[&str] = &[
-            "==", "!=", "<=", ">=", "+=", "-=", "*=", "/=", "%=", "+", "-",
+            "==", "!=", "<=", ">=", "+=", "-=", "*=", "/=", "%=", "^=", "+", "-",
             "*", "/", "%", "^", "<", ">", "=", "(", ")", "[", "]", "{", "}",
             ",", ".", ":", ";", "@",
         ];
@@ -119,7 +123,12 @@ pub fn lex(src: &str) -> Result<Vec<Token>, LexErr> {
                     }
                     _ => {}
                 }
-                out.push(Token { tok: Tok::Op { op, space: sp }, line });
+                if *op == ";" {
+                    // ';' is an end-of-statement separator, treated as EOL.
+                    out.push(Token { tok: Tok::Eol, line });
+                } else {
+                    out.push(Token { tok: Tok::Op { op, space: sp }, line });
+                }
                 sp = false;
                 i += oc.len();
                 matched = true;

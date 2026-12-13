@@ -4,6 +4,7 @@
 //! intrinsic already consults, so `ide.txt` runs unchanged.
 
 use ms_core::error::{HostObj, MsErr, Res, Signal};
+use ms_core::format::type_name;
 use ms_core::interp::Interp;
 use ms_core::value::*;
 use std::any::Any;
@@ -12,6 +13,8 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::rc::Rc;
+use std::sync::OnceLock;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 fn err<T>(e: MsErr) -> Result<T, Signal> {
     Err(Signal::Err(e))
@@ -19,6 +22,34 @@ fn err<T>(e: MsErr) -> Result<T, Signal> {
 
 fn str_arg(args: &[Value], i: usize) -> String {
     args.get(i).map(|v| v.display()).unwrap_or_default()
+}
+
+fn num_arg(args: &[Value], i: usize, what: &str) -> Result<f64, Signal> {
+    match args.get(i) {
+        Some(v) if v.is_num() => Ok(v.as_num()),
+        Some(v) => err(MsErr::ty(format!(
+            "{}: expected a number, got {}",
+            what,
+            type_name(v)
+        ))),
+        None => err(MsErr::ty(format!("{}: missing argument", what))),
+    }
+}
+
+fn list_arg(args: &[Value], i: usize, what: &str) -> Result<Rc<RefCell<Vec<Value>>>, Signal> {
+    match args.get(i) {
+        Some(Value::List(l)) => Ok(l.clone()),
+        Some(v) => err(MsErr::ty(format!(
+            "{}: expected a list, got {}",
+            what,
+            type_name(v)
+        ))),
+        None => err(MsErr::ty(format!("{}: missing argument", what))),
+    }
+}
+
+fn math_domain(name: &str) -> Signal {
+    Signal::Err(MsErr::new("E_MATH", format!("{}: math domain error", name)))
 }
 
 // Bound native method: a callable HostObj holding a closure.
@@ -364,6 +395,65 @@ impl HostObj for BuiltinsModule {
             "gettempdir" => Ok(method("gettempdir", |_, _| {
                 Ok(Value::str(env_tempdir()))
             })),
+            "sum" => Ok(method("sum", |_, a| {
+                let l = list_arg(&a, 0, "sum")?;
+                let mut total = if a.len() > 1 { a[1].as_num() } else { 0.0 };
+                for v in l.borrow().iter() {
+                    if !v.is_num() {
+                        return err(MsErr::ty(format!(
+                            "sum: expected numbers, got {}",
+                            type_name(v)
+                        )));
+                    }
+                    total += v.as_num();
+                }
+                Ok(Value::num(total))
+            })),
+            "min" => Ok(method("min", |_, a| minmax(&a, false))),
+            "max" => Ok(method("max", |_, a| minmax(&a, true))),
+            "abs" => Ok(method("abs", |_, a| {
+                let x = num_arg(&a, 0, "abs")?;
+                Ok(Value::num(x.abs()))
+            })),
+            "pow" => Ok(method("pow", |_, a| {
+                let x = num_arg(&a, 0, "pow")?;
+                let y = num_arg(&a, 1, "pow")?;
+                Ok(Value::num(x.powf(y)))
+            })),
+            "round" => Ok(method("round", |_, a| {
+                let x = num_arg(&a, 0, "round")?;
+                if a.len() > 1 {
+                    let d = num_arg(&a, 1, "round")?;
+                    let f = 10f64.powf(d);
+                    Ok(Value::num((x * f).round() / f))
+                } else {
+                    Ok(Value::num(x.round()))
+                }
+            })),
+            "len" => Ok(method("len", |_, a| match a.first() {
+                Some(Value::Str(s)) => Ok(Value::num(s.chars().count() as f64)),
+                Some(Value::List(l)) => Ok(Value::num(l.borrow().len() as f64)),
+                Some(Value::Map(m)) => Ok(Value::num(m.borrow().len() as f64)),
+                Some(v) => err(MsErr::ty(format!(
+                    "len: object of type '{}' has no len()",
+                    type_name(v)
+                ))),
+                None => err(MsErr::ty("len: missing argument")),
+            })),
+            "ord" => Ok(method("ord", |_, a| {
+                let s = str_arg(&a, 0);
+                match s.chars().next() {
+                    Some(c) => Ok(Value::num(c as u32 as f64)),
+                    None => err(MsErr::new("E_PARAM", "ord: empty string")),
+                }
+            })),
+            "chr" => Ok(method("chr", |_, a| {
+                let n = num_arg(&a, 0, "chr")?;
+                match char::from_u32(n as u32) {
+                    Some(c) => Ok(Value::str(c.to_string())),
+                    None => err(MsErr::new("E_PARAM", "chr: code out of range")),
+                }
+            })),
             _ => err(MsErr::key(format!(
                 "module 'builtins' has no member '{}'",
                 name
@@ -383,6 +473,189 @@ impl HostObj for BuiltinsModule {
 
 fn env_tempdir() -> String {
     std::env::temp_dir().to_string_lossy().to_string()
+}
+
+// ------------------------------------------------------------------ time ----
+
+pub struct TimeModule;
+
+impl HostObj for TimeModule {
+    fn type_name(&self) -> &'static str {
+        "module"
+    }
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+    fn get_member(&self, _i: &mut Interp, name: &str) -> Res {
+        match name {
+            "monotonic" | "perf_counter" => {
+                let n = name.to_string();
+                Ok(method(&n, move |_, _| {
+                    static START: OnceLock<Instant> = OnceLock::new();
+                    let start = START.get_or_init(Instant::now);
+                    Ok(Value::num(start.elapsed().as_secs_f64()))
+                }))
+            }
+            "time" => Ok(method("time", |_, _| {
+                let secs = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map(|d| d.as_secs_f64())
+                    .unwrap_or(0.0);
+                Ok(Value::num(secs))
+            })),
+            "sleep" => Ok(method("sleep", |_, a| {
+                let secs = num_arg(&a, 0, "sleep")?;
+                if secs > 0.0 {
+                    std::thread::sleep(Duration::from_secs_f64(secs));
+                }
+                Ok(Value::Null)
+            })),
+            _ => err(MsErr::key(format!("module 'time' has no member '{}'", name))),
+        }
+    }
+    fn set_member(&self, _i: &mut Interp, _n: &str, _v: Value) -> Result<(), Signal> {
+        err(MsErr::key("time members are read-only"))
+    }
+    fn call(&self, _i: &mut Interp, _a: Vec<Value>) -> Res {
+        err(MsErr::ty("module 'time' is not callable"))
+    }
+    fn display(&self) -> String {
+        "<module time>".to_string()
+    }
+}
+
+// ------------------------------------------------------------------ math ----
+
+fn math_fn1(name: &str, f: fn(f64) -> f64) -> Value {
+    let n = name.to_string();
+    method(name, move |_, a| {
+        let x = num_arg(&a, 0, &n)?;
+        let r = f(x);
+        if r.is_nan() {
+            return Err(math_domain(&n));
+        }
+        Ok(Value::num(r))
+    })
+}
+
+fn math_fn2(name: &str, f: fn(f64, f64) -> f64) -> Value {
+    let n = name.to_string();
+    method(name, move |_, a| {
+        let x = num_arg(&a, 0, &n)?;
+        let y = num_arg(&a, 1, &n)?;
+        let r = f(x, y);
+        if r.is_nan() {
+            return Err(math_domain(&n));
+        }
+        Ok(Value::num(r))
+    })
+}
+
+pub struct MathModule;
+
+impl HostObj for MathModule {
+    fn type_name(&self) -> &'static str {
+        "module"
+    }
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+    fn get_member(&self, _i: &mut Interp, name: &str) -> Res {
+        match name {
+            "pi" => Ok(Value::num(std::f64::consts::PI)),
+            "tau" => Ok(Value::num(std::f64::consts::TAU)),
+            "e" => Ok(Value::num(std::f64::consts::E)),
+            "inf" => Ok(Value::num(f64::INFINITY)),
+            "sin" => Ok(math_fn1("sin", f64::sin)),
+            "cos" => Ok(math_fn1("cos", f64::cos)),
+            "tan" => Ok(math_fn1("tan", f64::tan)),
+            "asin" => Ok(math_fn1("asin", f64::asin)),
+            "acos" => Ok(math_fn1("acos", f64::acos)),
+            "atan" => Ok(math_fn1("atan", f64::atan)),
+            "sqrt" => Ok(math_fn1("sqrt", f64::sqrt)),
+            "floor" => Ok(math_fn1("floor", f64::floor)),
+            "ceil" => Ok(math_fn1("ceil", f64::ceil)),
+            "exp" => Ok(math_fn1("exp", f64::exp)),
+            "log10" => Ok(math_fn1("log10", f64::log10)),
+            "log2" => Ok(math_fn1("log2", f64::log2)),
+            "abs" => Ok(math_fn1("abs", f64::abs)),
+            "sinh" => Ok(math_fn1("sinh", f64::sinh)),
+            "cosh" => Ok(math_fn1("cosh", f64::cosh)),
+            "tanh" => Ok(math_fn1("tanh", f64::tanh)),
+            "atan2" => Ok(math_fn2("atan2", f64::atan2)),
+            "pow" => Ok(math_fn2("pow", f64::powf)),
+            "hypot" => Ok(math_fn2("hypot", f64::hypot)),
+            "log" => Ok(method("log", |_, a| {
+                let x = num_arg(&a, 0, "log")?;
+                if x <= 0.0 {
+                    return Err(math_domain("log"));
+                }
+                let v = if a.len() > 1 {
+                    let b = num_arg(&a, 1, "log")?;
+                    x.ln() / b.ln()
+                } else {
+                    x.ln()
+                };
+                Ok(Value::num(v))
+            })),
+            "round" => Ok(method("round", |_, a| {
+                let x = num_arg(&a, 0, "round")?;
+                if a.len() > 1 {
+                    let d = num_arg(&a, 1, "round")?;
+                    let f = 10f64.powf(d);
+                    Ok(Value::num((x * f).round() / f))
+                } else {
+                    Ok(Value::num(x.round()))
+                }
+            })),
+            _ => err(MsErr::key(format!("module 'math' has no member '{}'", name))),
+        }
+    }
+    fn set_member(&self, _i: &mut Interp, _n: &str, _v: Value) -> Result<(), Signal> {
+        err(MsErr::key("math members are read-only"))
+    }
+    fn call(&self, _i: &mut Interp, _a: Vec<Value>) -> Res {
+        err(MsErr::ty("module 'math' is not callable"))
+    }
+    fn display(&self) -> String {
+        "<module math>".to_string()
+    }
+}
+
+fn minmax(args: &[Value], want_max: bool) -> Res {
+    let items: Vec<Value> = if args.len() == 1 {
+        match &args[0] {
+            Value::List(l) => l.borrow().clone(),
+            v => vec![v.clone()],
+        }
+    } else {
+        args.to_vec()
+    };
+    if items.is_empty() {
+        return err(MsErr::new("E_PARAM", "min/max: empty sequence"));
+    }
+    let mut best: Option<Value> = None;
+    for v in items {
+        if !v.is_num() {
+            return err(MsErr::ty(format!(
+                "min/max: expected numbers, got {}",
+                type_name(&v)
+            )));
+        }
+        best = Some(match best {
+            None => v,
+            Some(b) => {
+                let bv = b.as_num();
+                let vv = v.as_num();
+                if (want_max && vv > bv) || (!want_max && vv < bv) {
+                    v
+                } else {
+                    b
+                }
+            }
+        });
+    }
+    Ok(best.unwrap())
 }
 
 // ------------------------------------------------------------- subprocess ---
@@ -606,4 +879,10 @@ pub fn install(interp: &mut Interp, argv: Vec<String>) {
     interp
         .native_modules
         .insert("tempfile".to_string(), Value::Foreign(Rc::new(TempfileModule)));
+    interp
+        .native_modules
+        .insert("time".to_string(), Value::Foreign(Rc::new(TimeModule)));
+    interp
+        .native_modules
+        .insert("math".to_string(), Value::Foreign(Rc::new(MathModule)));
 }
