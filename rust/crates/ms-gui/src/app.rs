@@ -565,6 +565,7 @@ enum Desc {
         pending_focus: bool,
         line_nums: bool,
         wrap: bool,
+        syntax: String,
     },
     CheckBox(String, bool),
     Radio(String, bool),
@@ -645,6 +646,7 @@ fn describe(k: &Kind) -> Desc {
             pending_focus,
             line_nums,
             wrap,
+            syntax,
             ..
         } => Desc::MultiText {
             text: text.clone(),
@@ -659,6 +661,7 @@ fn describe(k: &Kind) -> Desc {
             pending_focus: *pending_focus,
             line_nums: *line_nums,
             wrap: *wrap,
+            syntax: syntax.clone(),
         },
         Kind::CheckBox { text, checked, .. } => Desc::CheckBox(text.clone(), *checked),
         Kind::Radio { text, checked } => Desc::Radio(text.clone(), *checked),
@@ -819,8 +822,10 @@ fn render_desc(ui: &mut Ui, st: &SharedState, id: usize, d: Desc) {
             pending_focus,
             line_nums,
             wrap,
+            syntax,
         } => {
             let mut t = text.clone();
+            let highlight = line_nums || (!syntax.is_empty() && syntax != "text");
             ScrollArea::vertical()
                 .id_salt(("mstext_area", id))
                 .auto_shrink([false, false])
@@ -860,12 +865,12 @@ fn render_desc(ui: &mut Ui, st: &SharedState, id: usize, d: Desc) {
                     // width (the galley then lays each logical line out on a
                     // single row and the scroll area gains a horizontal bar).
                     let avail_w = if wrap { ui.available_width() } else { f32::INFINITY };
-                    // Code editors (the ones with a line-number gutter) get
-                    // MiniScript syntax highlighting via a custom layouter;
-                    // output panes stay plain.
+                    // Code editors (line-number gutter, or a non-"text"
+                    // syntax hint) get MiniScript syntax highlighting via a
+                    // custom layouter; output panes stay plain.
                     let mut layouter =
                         |ui: &egui::Ui, text: &str, wrap_width: f32| -> std::sync::Arc<egui::Galley> {
-                            if line_nums && text.len() <= 500_000 {
+                            if highlight && text.len() <= 500_000 {
                                 crate::highlight::layout(ui, text, wrap_width)
                             } else {
                                 let job = egui::text::LayoutJob::simple(
@@ -1914,6 +1919,37 @@ mod tests {
                 sel_start: 0, sel_end: 0, pending_range: None, pending_scroll: false,
                 pending_focus: false, wrap: true, undo_stack: Vec::new(),
                 redo_stack: Vec::new(), last_edit: 0.0,
+            });
+            let sz = s.add_widget(Kind::BoxSizer { vertical: true, items: vec![it(ed, 1, EXPAND)] });
+            root = s.add_widget(Kind::Panel { sizer: Some(sz), dialog: None });
+            s.root = Some(root);
+        }
+        let ctx = egui::Context::default();
+        for pass in 0..2 {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(900.0, 650.0))),
+                time: Some(pass as f64),
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                CentralPanel::default().show(ctx, |ui| render_inner(ui, &st, root));
+            });
+        }
+    }
+
+    #[test]
+    fn syntax_highlighted_editor_renders() {
+        let st: SharedState = Rc::new(RefCell::new(GuiState::new()));
+        let code = "// comment\nfor i in range(10)\n    s = \"x\" + str(i)\n    n = 1.5e3\nend for\n".repeat(20);
+        let root;
+        {
+            let mut s = st.borrow_mut();
+            let ed = s.add_widget(Kind::MultiText {
+                text: code, read_only: false, line_nums: true, tab_width: 4,
+                syntax: "miniscript".into(), hint: String::new(), on_change: None,
+                binds: vec![], sel_start: 0, sel_end: 0, pending_range: None,
+                pending_scroll: false, pending_focus: false, wrap: true,
+                undo_stack: Vec::new(), redo_stack: Vec::new(), last_edit: 0.0,
             });
             let sz = s.add_widget(Kind::BoxSizer { vertical: true, items: vec![it(ed, 1, EXPAND)] });
             root = s.add_widget(Kind::Panel { sizer: Some(sz), dialog: None });
