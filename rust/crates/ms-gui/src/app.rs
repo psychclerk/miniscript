@@ -11,6 +11,11 @@ use ms_core::error::Signal;
 use ms_core::interp::Interp;
 use ms_core::value::Value;
 
+static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+fn tracing() -> bool {
+    *TRACE.get_or_init(|| std::env::var("MS_GUI_TRACE").as_deref() == Ok("1"))
+}
+
 #[derive(Clone, Copy)]
 struct SendPtr(*mut Interp);
 unsafe impl Send for SendPtr {}
@@ -429,13 +434,19 @@ fn render_desc(ui: &mut Ui, st: &SharedState, id: usize, d: Desc) {
                     // of collapsing to the height of the content.
                     let avail_h = ui.available_height().max(80.0);
                     let row_h = ui.text_style_height(&egui::TextStyle::Monospace);
-                    let rows = (avail_h / row_h).ceil().max(4.0) as usize;
+                    // Reserve room for the frame margins so the content never
+                    // exceeds the scroll area's own size (which would grow
+                    // the widget past its pane and spawn a stray scrollbar).
+                    let rows = ((avail_h - 12.0) / row_h).floor().max(4.0) as usize;
                     let edit = egui::TextEdit::multiline(&mut t)
                         .code_editor()
                         .hint_text(hint)
                         .desired_width(avail_w)
                         .desired_rows(rows);
                     let out = edit.show(ui);
+                    if tracing() {
+                        eprintln!("[multitext {}] avail_h={} rows={} resp.rect={:?} scroll_outer={:?}", id, avail_h, rows, out.response.rect, ui.max_rect());
+                    }
                     let resp = out.response.clone();
                     if pending_focus {
                         resp.request_focus();
@@ -553,7 +564,9 @@ fn render_desc(ui: &mut Ui, st: &SharedState, id: usize, d: Desc) {
             ui.add(egui::ProgressBar::new(frac).show_percentage());
         }
         Desc::ListBox(items, sel) => {
-            ScrollArea::vertical().show(ui, |ui| {
+            ScrollArea::vertical()
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
                 for (i, it) in items.iter().enumerate() {
                     let selected = sel == Some(i as i64);
                     if ui.selectable_label(selected, it).clicked() {
@@ -573,7 +586,9 @@ fn render_desc(ui: &mut Ui, st: &SharedState, id: usize, d: Desc) {
             });
         }
         Desc::ListCtrl(cols, rows, sel) => {
-            ScrollArea::both().show(ui, |ui| {
+            ScrollArea::both()
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
                 egui::Grid::new(egui::Id::new(("mslistctrl", id)))
                     .striped(true)
                     .show(ui, |ui| {
@@ -691,10 +706,22 @@ fn render_desc(ui: &mut Ui, st: &SharedState, id: usize, d: Desc) {
                 let fw = usable * sash;
                 (Vec2::new(fw, avail.y), Vec2::new(usable - fw, avail.y))
             };
+            // Render the two panes + separator in the split direction; the
+            // surrounding layout may be top-down (wx sizers nest splitters
+            // inside vertical boxes), so side-by-side splits must explicitly
+            // switch to a horizontal layout or the second pane is placed
+            // below the fold instead of beside the first.
             let mut new_sash = sash;
-            if let Some(f) = first {
-                ui.allocate_ui(first_size, |ui| render_inner(ui, st, f));
-            }
+            let render_panes = |ui: &mut Ui, new_sash: &mut f32| {
+                if let Some(f) = first {
+                    let r = ui.allocate_ui(first_size, |ui| {
+                        render_inner(ui, st, f);
+                        ui.min_rect()
+                    });
+                    if tracing() {
+                        eprintln!("[splitter {} vert={}] avail={:?} first_size={:?} first_min={:?} cursor_after={:?}", id, vertical, avail, first_size, r.inner, ui.cursor());
+                    }
+                }
             {
                 let (rect, resp) = ui.allocate_exact_size(
                     if vertical { Vec2::new(avail.x, sep) } else { Vec2::new(sep, avail.y) },
@@ -705,7 +732,7 @@ fn render_desc(ui: &mut Ui, st: &SharedState, id: usize, d: Desc) {
                 // plain pointer movement elsewhere must not resize panes.
                 if resp.dragged() && total > 1.0 {
                     let d = if vertical { resp.drag_delta().y } else { resp.drag_delta().x };
-                    new_sash = (sash + d / total).clamp(0.05, 0.95);
+                    *new_sash = (sash + d / total).clamp(0.05, 0.95);
                 }
                 let col = if resp.dragged() {
                     Color32::from_gray(150)
@@ -720,9 +747,24 @@ fn render_desc(ui: &mut Ui, st: &SharedState, id: usize, d: Desc) {
                 } else {
                     resp.on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
                 }
+                if tracing() {
+                    eprintln!("[splitter {} vert={}] sep rect={:?}", id, vertical, rect);
+                }
             }
             if let Some(s) = second {
-                ui.allocate_ui(second_size, |ui| render_inner(ui, st, s));
+                let r = ui.allocate_ui(second_size, |ui| {
+                    render_inner(ui, st, s);
+                    ui.min_rect()
+                });
+                if tracing() {
+                    eprintln!("[splitter {} vert={}] second_size={:?} second_min={:?} cursor_after={:?}", id, vertical, second_size, r.inner, ui.cursor());
+                }
+            }
+            };
+            if vertical {
+                ui.vertical(|ui| render_panes(ui, &mut new_sash));
+            } else {
+                ui.horizontal(|ui| render_panes(ui, &mut new_sash));
             }
             if (new_sash - sash).abs() > f32::EPSILON {
                 st.borrow_mut().get_mut(id).map(|k| match k {
@@ -749,9 +791,13 @@ fn render_box(ui: &mut Ui, st: &SharedState, vertical: bool, items: Vec<SizerIte
                     let avail = ui.available_size();
                     let sp = ui.spacing().item_spacing.y;
                     let h = avail.y / prop_sum as f32 * it.proportion as f32 - sp;
-                    ui.allocate_ui(Vec2::new(avail.x, h.max(20.0)), |ui| {
-                        render_inner(ui, st, it.widget)
+                    let r = ui.allocate_ui(Vec2::new(avail.x, h.max(20.0)), |ui| {
+                        render_inner(ui, st, it.widget);
+                        ui.min_rect()
                     });
+                    if tracing() {
+                        eprintln!("[vbox {}] item {} avail={:?} h={:?} min={:?} cursor_after={:?}", idx, it.widget, avail, h, r.inner, ui.cursor());
+                    }
                 } else {
                     render_inner(ui, st, it.widget);
                 }
@@ -783,5 +829,129 @@ fn render_box(ui: &mut Ui, st: &SharedState, vertical: bool, items: Vec<SizerIte
         ui.vertical(wrap);
     } else {
         ui.horizontal(wrap);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::*;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    fn it(widget: usize, prop: i64, flags: i64) -> SizerItem {
+        SizerItem { widget, proportion: prop, flags, border: 0 }
+    }
+
+    #[test]
+    fn ide_layout_panes_present() {
+        let st: SharedState = Rc::new(RefCell::new(GuiState::new()));
+        let mut ids = Vec::new();
+        {
+            let mut s = st.borrow_mut();
+            // mainSizer (vertical): [outerSplit EXPAND]
+            let main_sizer = s.add_widget(Kind::BoxSizer { vertical: true, items: vec![] });
+            ids.push(main_sizer);
+            // outerSplit = splitHorizontally(topHost, bottomHost, 520) -> vertical=true
+            let outer_split = s.add_widget(Kind::Splitter {
+                vertical: true, sash: 0.5, first: None, second: None, pending_sash: Some(520.0),
+            });
+            let main_panel = s.add_widget(Kind::Panel { sizer: Some(main_sizer), dialog: None });
+            // topSizer (vertical): [innerSplit EXPAND]
+            let top_sizer = s.add_widget(Kind::BoxSizer { vertical: true, items: vec![] });
+            let top_host = s.add_widget(Kind::Panel { sizer: Some(top_sizer), dialog: None });
+            // innerSplit = splitVertically(leftHost, rightSide, -380) -> vertical=false
+            let inner_split = s.add_widget(Kind::Splitter {
+                vertical: false, sash: 0.5, first: None, second: None, pending_sash: Some(-380.0),
+            });
+            // notebook + editor
+            let editor = s.add_widget(Kind::MultiText {
+                text: String::new(), read_only: false, line_nums: false, tab_width: 4,
+                syntax: String::new(), hint: String::new(), on_change: None, binds: vec![],
+                sel_start: 0, sel_end: 0, pending_range: None, pending_scroll: false,
+                pending_focus: false,
+            });
+            let editor_sizer = s.add_widget(Kind::BoxSizer { vertical: true, items: vec![it(editor, 1, EXPAND)] });
+            let editor_panel = s.add_widget(Kind::Panel { sizer: Some(editor_sizer), dialog: None });
+            let nb = s.add_widget(Kind::Tabs {
+                titles: vec!["Untitled 1".to_string()],
+                pages: vec![editor_panel], cur: 0, on_change: None,
+            });
+            let nb_sizer = s.add_widget(Kind::BoxSizer { vertical: true, items: vec![it(nb, 1, EXPAND)] });
+            let left_host = s.add_widget(Kind::Panel { sizer: Some(nb_sizer), dialog: None });
+            // rightSide: label + search + list
+            let label_fn = s.add_widget(Kind::Label { text: "Functions".to_string() });
+            let search = s.add_widget(Kind::TextField {
+                text: String::new(), password: false, hint: String::new(),
+                on_change: None, on_enter: None,
+            });
+            let fnlist = s.add_widget(Kind::ListBox {
+                items: vec!["fn one".to_string(), "fn two".to_string()],
+                sel: None, on_select: None, on_activate: None,
+            });
+            let side_sizer = s.add_widget(Kind::BoxSizer {
+                vertical: true,
+                items: vec![it(label_fn, 0, 0), it(search, 0, 0), it(fnlist, 1, EXPAND)],
+            });
+            let right_side = s.add_widget(Kind::Panel { sizer: Some(side_sizer), dialog: None });
+            // bottom: output header + read-only output
+            let out_label = s.add_widget(Kind::Label { text: "Output".to_string() });
+            let follow = s.add_widget(Kind::CheckBox { text: "Follow".to_string(), checked: true, on_change: None });
+            let clear = s.add_widget(Kind::Button { text: "Clear".to_string(), on_click: None, close_dialog: None });
+            let head_sizer = s.add_widget(Kind::BoxSizer {
+                vertical: false, items: vec![it(out_label, 0, 0), it(follow, 0, 0), it(clear, 0, 0)],
+            });
+            let out_ed = s.add_widget(Kind::MultiText {
+                text: String::new(), read_only: true, line_nums: false, tab_width: 4,
+                syntax: String::new(), hint: String::new(), on_change: None, binds: vec![],
+                sel_start: 0, sel_end: 0, pending_range: None, pending_scroll: false,
+                pending_focus: false,
+            });
+            let out_sizer = s.add_widget(Kind::BoxSizer {
+                vertical: true, items: vec![it(head_sizer, 0, 0), it(out_ed, 1, EXPAND)],
+            });
+            let bottom_host = s.add_widget(Kind::Panel { sizer: Some(out_sizer), dialog: None });
+
+            if let Some(Kind::BoxSizer { items, .. }) = s.get_mut(top_sizer) {
+                items.push(it(inner_split, 1, EXPAND));
+            }
+            if let Some(Kind::BoxSizer { items, .. }) = s.get_mut(main_sizer) {
+                items.push(it(outer_split, 1, EXPAND));
+            }
+            if let Some(Kind::Splitter { first, second, .. }) = s.get_mut(outer_split) {
+                *first = Some(top_host);
+                *second = Some(bottom_host);
+            }
+            if let Some(Kind::Splitter { first, second, .. }) = s.get_mut(inner_split) {
+                *first = Some(left_host);
+                *second = Some(right_side);
+            }
+            let root = main_panel;
+            s.root = Some(root);
+            drop(s);
+            let ctx = egui::Context::default();
+            for pass in 0..3 {
+                let input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(900.0, 650.0))),
+                    time: Some(pass as f64),
+                    ..Default::default()
+                };
+                let p = pass;
+                ctx.run(input, |ctx| {
+                    CentralPanel::default().show(ctx, |ui| {
+                        if tracing() {
+                            eprintln!("== pass {} == available {:?}", p, ui.available_size());
+                        }
+                        render_inner(ui, &st, root);
+                    });
+                });
+            }
+            let s = st.borrow();
+            for (i, w) in s.widgets.iter().enumerate() {
+                if let Some(Kind::Splitter { sash, .. }) = w {
+                    eprintln!("splitter {} final sash {}", i, sash);
+                }
+            }
+        }
     }
 }
