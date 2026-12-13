@@ -296,6 +296,18 @@ def t_dialog_is_three_button_choice():
     assert '"Save,Continue without saving,Cancel"' in IDE
 
 
+def t_python_app_run_preserves_onclose():
+    """MSApp.run must not strip EVT_CLOSE from frames registered via onClose."""
+    with open("gui.py") as f:
+        src = f.read()
+    start = src.index("def run(self):", src.index("class MSApp"))
+    end = src.index("def exit(self):", start)
+    body = src[start:end]
+    assert "GetTopLevelWindows" not in body, (
+        "MSApp.run unbinds EVT_CLOSE from top-level windows, "
+        "wiping frame.onClose handlers before MainLoop")
+
+
 check("onclose-registered", t_onclose_registered)
 check("appclose-clean", t_appclose_clean_closes_without_dialog)
 check("appclose-cancel-vetoes", t_appclose_cancel_vetoes)
@@ -309,6 +321,7 @@ check("closetab-clean", t_close_tab_clean_no_dialog)
 check("exit-uses-guard", t_exit_uses_close_guard)
 check("accelerators", t_accelerators_declared)
 check("three-button-dialog", t_dialog_is_three_button_choice)
+check("app-run-preserves-onclose", t_python_app_run_preserves_onclose)
 
 if FAILS:
     print("\n%d FAILED: %s" % (len(FAILS), ", ".join(FAILS)))

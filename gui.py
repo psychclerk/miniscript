@@ -3248,15 +3248,9 @@ class MSApp:
                 self._wx.Unbind(wx.EVT_CLOSE)
         except Exception:
             pass
-        try:
-            for win in wx.GetTopLevelWindows():
-                for _ in range(8):
-                    try:
-                        win.Unbind(wx.EVT_CLOSE)
-                    except Exception:
-                        break
-        except Exception:
-            pass
+        # NOTE: do not unbind EVT_CLOSE from top-level windows here --
+        # frames with a script-registered onClose handler (frame.onClose)
+        # must keep it so the close guard can veto unsaved changes.
         self._wx.MainLoop()
 
     def exit(self):
