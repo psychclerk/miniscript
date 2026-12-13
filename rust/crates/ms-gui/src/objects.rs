@@ -188,6 +188,7 @@ impl GuiMethod {
                         hint: String::new(),
                         on_change: None,
                         on_enter: None,
+                        pending_focus: false,
                     })
                 });
                 Ok(wrap_widget(st, id))
@@ -904,7 +905,16 @@ impl WidgetMethod {
                     Ok::<Value, Signal>(Value::Null)
                 })
             }
-            "setFocus" | "enable" | "disable" | "refresh" | "setMinSize" | "fit" | "layout"
+            "focus" | "setFocus" => st_call(&st, |s| match s.get_mut(id) {
+                Some(Kind::MultiText { pending_focus, .. })
+                | Some(Kind::TextField { pending_focus, .. }) => {
+                    *pending_focus = true;
+                    Ok(Value::Null)
+                }
+                Some(_) => Ok(Value::Null),
+                None => err(MsErr::null("stale widget reference")),
+            }),
+            "enable" | "disable" | "refresh" | "setMinSize" | "fit" | "layout"
             | "setFont" | "setTooltip" => Ok(Value::Null),
             "setDescriptiveText" => {
                 let t = args.first().map(|v| GuiState::label_of(v)).unwrap_or_default();

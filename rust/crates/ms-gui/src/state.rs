@@ -76,6 +76,7 @@ pub enum Kind {
         hint: String,
         on_change: Option<Value>,
         on_enter: Option<Value>,
+        pending_focus: bool,
     },
     MultiText {
         text: String,

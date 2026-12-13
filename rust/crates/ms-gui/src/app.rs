@@ -244,6 +244,7 @@ enum Desc {
         hint: String,
         on_change: Option<Value>,
         on_enter: Option<Value>,
+        pending_focus: bool,
     },
     MultiText {
         text: String,
@@ -284,13 +285,16 @@ fn describe(k: &Kind) -> Desc {
         Kind::StaticLine { .. } => Desc::StaticLine,
         Kind::Button { text, .. } => Desc::Button(text.clone()),
         Kind::Toggle { text, on } => Desc::Toggle(text.clone(), *on),
-        Kind::TextField { text, password, hint, on_change, on_enter } => Desc::TextField {
-            text: text.clone(),
-            password: *password,
-            hint: hint.clone(),
-            on_change: on_change.clone(),
-            on_enter: on_enter.clone(),
-        },
+        Kind::TextField { text, password, hint, on_change, on_enter, pending_focus } => {
+            Desc::TextField {
+                text: text.clone(),
+                password: *password,
+                hint: hint.clone(),
+                on_change: on_change.clone(),
+                on_enter: on_enter.clone(),
+                pending_focus: *pending_focus,
+            }
+        }
         Kind::MultiText {
             text,
             read_only,
@@ -388,12 +392,19 @@ fn render_desc(ui: &mut Ui, st: &SharedState, id: usize, d: Desc) {
                 });
             }
         }
-        Desc::TextField { text, password, hint, on_change, on_enter } => {
+        Desc::TextField { text, password, hint, on_change, on_enter, pending_focus } => {
             let mut t = text;
             let edit = egui::TextEdit::singleline(&mut t)
                 .password(password)
                 .hint_text(hint);
             let resp = ui.add(edit);
+            if pending_focus {
+                resp.request_focus();
+                st.borrow_mut().get_mut(id).map(|k| match k {
+                    Kind::TextField { pending_focus: pf, .. } => *pf = false,
+                    _ => {}
+                });
+            }
             let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             if resp.changed() || enter {
                 st.borrow_mut().get_mut(id).map(|k| match k {
@@ -883,7 +894,7 @@ mod tests {
             let label_fn = s.add_widget(Kind::Label { text: "Functions".to_string() });
             let search = s.add_widget(Kind::TextField {
                 text: String::new(), password: false, hint: String::new(),
-                on_change: None, on_enter: None,
+                on_change: None, on_enter: None, pending_focus: false,
             });
             let fnlist = s.add_widget(Kind::ListBox {
                 items: vec!["fn one".to_string(), "fn two".to_string()],
