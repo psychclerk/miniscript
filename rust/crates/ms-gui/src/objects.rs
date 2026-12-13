@@ -413,7 +413,7 @@ impl GuiMethod {
                     None | Some(Value::Null) => "Confirm".to_string(),
                     Some(v) => v.display(),
                 };
-                #[cfg(not(target_os = "linux"))]
+                #[cfg(all(not(target_os = "linux"), feature = "native-dialogs"))]
                 {
                     let yes = rfd::MessageDialog::new()
                         .set_title(&title)
@@ -423,6 +423,12 @@ impl GuiMethod {
                         .show()
                         == rfd::MessageDialogResult::Yes;
                     Ok(Value::num(if yes { 1.0 } else { 0.0 }))
+                }
+                #[cfg(all(not(target_os = "linux"), not(feature = "native-dialogs")))]
+                {
+                    eprintln!("confirmBox: native dialogs disabled (build without the native-dialogs feature)");
+                    let _ = (msg, title);
+                    Ok(Value::num(0.0))
                 }
                 #[cfg(target_os = "linux")]
                 {
@@ -784,6 +790,7 @@ pub struct WidgetMethod {
     pub name: String,
 }
 
+#[cfg(feature = "clipboard")]
 fn clip_set(s: &str) -> bool {
     (|| -> Result<(), arboard::Error> {
         let mut cb = arboard::Clipboard::new()?;
@@ -793,12 +800,23 @@ fn clip_set(s: &str) -> bool {
     .is_ok()
 }
 
+#[cfg(not(feature = "clipboard"))]
+fn clip_set(_s: &str) -> bool {
+    false
+}
+
+#[cfg(feature = "clipboard")]
 fn clip_get() -> String {
     (|| -> Result<String, arboard::Error> {
         let mut cb = arboard::Clipboard::new()?;
         cb.get_text()
     })()
     .unwrap_or_default()
+}
+
+#[cfg(not(feature = "clipboard"))]
+fn clip_get() -> String {
+    String::new()
 }
 
 pub fn date_map(y: i64, m: i64, d: i64) -> Value {
@@ -2372,7 +2390,7 @@ fn now_hms() -> (i64, i64, i64) {
     (s / 3600, (s % 3600) / 60, s % 60)
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(all(not(target_os = "linux"), feature = "native-dialogs"))]
 fn native_dir_dialog(dir: &str) -> Option<String> {
     rfd::FileDialog::new()
         .set_directory(dir)
@@ -2409,6 +2427,12 @@ fn native_dir_dialog(dir: &str) -> Option<String> {
     None
 }
 
+#[cfg(all(not(target_os = "linux"), not(feature = "native-dialogs")))]
+fn native_dir_dialog(_dir: &str) -> Option<String> {
+    eprintln!("dir dialog: native dialogs disabled (build without the native-dialogs feature)");
+    None
+}
+
 pub fn native_dir_dialog_pub(dir: &str) -> Option<String> {
     native_dir_dialog(dir)
 }
@@ -2435,7 +2459,7 @@ fn parse_wildcard(wildcard: &str) -> Vec<(String, Vec<String>)> {
     out
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(all(not(target_os = "linux"), feature = "native-dialogs"))]
 fn native_file_dialog(dir: &str, wildcard: &str, save: bool) -> Option<String> {
     let mut dlg = rfd::FileDialog::new().set_directory(dir);
     for (name, exts) in parse_wildcard(wildcard) {
@@ -2444,6 +2468,12 @@ fn native_file_dialog(dir: &str, wildcard: &str, save: bool) -> Option<String> {
     }
     let picked = if save { dlg.save_file() } else { dlg.pick_file() };
     picked.map(|p| p.to_string_lossy().to_string())
+}
+
+#[cfg(all(not(target_os = "linux"), not(feature = "native-dialogs")))]
+fn native_file_dialog(_dir: &str, _wildcard: &str, _save: bool) -> Option<String> {
+    eprintln!("file dialog: native dialogs disabled (build without the native-dialogs feature)");
+    None
 }
 
 #[cfg(target_os = "linux")]

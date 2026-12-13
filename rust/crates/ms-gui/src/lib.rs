@@ -35,7 +35,7 @@ pub fn install(interp: &mut Interp, argv: Vec<String>) {
 /// Windows, where stderr goes nowhere).  A no-op on Linux, where msrun is
 /// always run from a terminal.
 pub fn show_error_dialog(msg: &str) {
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(all(not(target_os = "linux"), feature = "native-dialogs"))]
     {
         rfd::MessageDialog::new()
             .set_title("msrun")
