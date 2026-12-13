@@ -1943,6 +1943,49 @@ MSTabs = MSNoteBook
 # Menus / toolbar / status
 # ===========================================================================
 
+_ACCEL_MODS = {
+    "ctrl": "ACCEL_CTRL", "control": "ACCEL_CTRL",
+    "shift": "ACCEL_SHIFT", "alt": "ACCEL_ALT",
+    "cmd": "ACCEL_CMD", "command": "ACCEL_CMD", "win": "ACCEL_CMD",
+}
+_ACCEL_KEYS = {
+    "enter": "WXK_RETURN", "return": "WXK_RETURN", "esc": "WXK_ESCAPE",
+    "escape": "WXK_ESCAPE", "tab": "WXK_TAB", "space": "WXK_SPACE",
+    "left": "WXK_LEFT", "right": "WXK_RIGHT", "up": "WXK_UP",
+    "down": "WXK_DOWN", "del": "WXK_DELETE", "delete": "WXK_DELETE",
+    "home": "WXK_HOME", "end": "WXK_END", "pgup": "WXK_PAGEUP",
+    "pgdn": "WXK_PAGEDOWN", "pageup": "WXK_PAGEUP",
+    "pagedown": "WXK_PAGEDOWN", "ins": "WXK_INSERT",
+    "insert": "WXK_INSERT", "back": "WXK_BACK", "backspace": "WXK_BACK",
+}
+
+
+def _parse_accel(combo):
+    """Parse 'Ctrl+Shift+S' into (mods, keycode); returns None on failure."""
+    try:
+        mods = 0
+        key = None
+        for part in as_str(combo).split("+"):
+            p = part.strip().lower()
+            if not p:
+                continue
+            if p in _ACCEL_MODS:
+                mods |= getattr(wx, _ACCEL_MODS[p])
+            elif len(p) == 1 and p.isalnum():
+                key = ord(p.upper())
+            elif p[0] == "f" and p[1:].isdigit():
+                key = getattr(wx, "WXK_F" + p[1:])
+            elif p in _ACCEL_KEYS:
+                key = getattr(wx, _ACCEL_KEYS[p])
+            else:
+                return None
+        if key is None:
+            return None
+        return (mods, key)
+    except Exception:
+        return None
+
+
 class MSMenuBar(MSWidget):
     def __init__(self, wx_mb):
         super().__init__(wx_mb)
@@ -1995,12 +2038,25 @@ class MSMenu(MSWidget):
 
     def addItem(self, item_text, fn=NULL, id_=None, checkable=False):
         wx_id = wx.ID_ANY if id_ is None else int(as_num(id_, wx.ID_ANY))
+        text = as_str(item_text)
+        combo = None
+        if "\t" in text:
+            text, combo = text.split("\t", 1)
+            if not _parse_accel(combo):
+                combo = None
         if checkable:
-            item = self._wx.AppendCheckItem(wx_id, as_str(item_text))
+            item = self._wx.AppendCheckItem(wx_id, text)
         else:
-            item = self._wx.Append(wx_id, as_str(item_text))
+            item = self._wx.Append(wx_id, text)
         item_id = item.GetId()
-        
+
+        if combo is not None:
+            if not hasattr(self, "_accels"):
+                self._accels = []
+            parsed = _parse_accel(combo)
+            if parsed is not None:
+                self._accels.append((parsed[0], parsed[1], item_id))
+
         if fn is not NULL and fn is not None:
             def handler(event, _fn=fn):
                 try:
@@ -2029,6 +2085,17 @@ class MSMenu(MSWidget):
                 sub_menu = item.GetSubMenu()
                 if hasattr(sub_menu, '_ms_wrapper'):
                     sub_menu._ms_wrapper._bind_to_frame(frame)
+        entries = getattr(frame, "_accel_entries", None)
+        if entries is None:
+            entries = []
+            frame._accel_entries = entries
+        entries.extend(getattr(self, "_accels", []))
+        try:
+            table = wx.AcceleratorTable(
+                [wx.AcceleratorEntry(m, k, i) for m, k, i in entries])
+            frame._wx.SetAcceleratorTable(table)
+        except Exception:
+            pass
 
     def enableItem(self, id_, enable=True):
         self._wx.Enable(id_, bool(truthy(enable)))
@@ -2596,6 +2663,58 @@ class MSScintilla(MSWidget):
     def clear(self):
         try: self._wx.ClearAll()
         except Exception: pass
+
+    def undo(self):
+        try: self._wx.Undo()
+        except Exception: pass
+
+    def redo(self):
+        try: self._wx.Redo()
+        except Exception: pass
+
+    def canUndo(self):
+        try: return 1 if self._wx.CanUndo() else 0
+        except Exception: return 0
+
+    def canRedo(self):
+        try: return 1 if self._wx.CanRedo() else 0
+        except Exception: return 0
+
+    def cut(self):
+        try: self._wx.Cut()
+        except Exception: pass
+
+    def copy(self):
+        try: self._wx.Copy()
+        except Exception: pass
+
+    def paste(self):
+        try: self._wx.Paste()
+        except Exception: pass
+
+    def setWrapMode(self, flag):
+        try:
+            mode = (wx.stc.STC_WRAP_WORD if truthy(flag)
+                    else wx.stc.STC_WRAP_NONE)
+            self._wx.SetWrapMode(mode)
+        except Exception:
+            pass
+
+    def getCurrentLine(self):
+        try:
+            return self._wx.LineFromPosition(self._wx.GetCurrentPos())
+        except Exception:
+            return 0
+
+    def getLineText(self, line):
+        try:
+            n = self._wx.GetLineCount()
+            i = int(as_num(line))
+            if i < 0 or i >= n:
+                return ""
+            return self._wx.GetLineText(i).rstrip("\r\n")
+        except Exception:
+            return ""
 
     def onChange(self, fn):
         # Scintilla fires EVT_STC_MODIFIED (not EVT_TEXT).  Call fn only on
@@ -3635,6 +3754,37 @@ def confirmBox(msg, title="Confirm"):
     r = wx.MessageBox(as_str(msg), as_str(title),
                       wx.YES_NO | wx.ICON_QUESTION, _top_parent())
     return 1 if r == wx.YES else 0
+
+
+def setClipboard(text):
+    _require_interp(); _require_wx()
+    try:
+        if not wx.TheClipboard.Open():
+            return 0
+        try:
+            wx.TheClipboard.SetData(wx.TextDataObject(as_str(text)))
+        finally:
+            wx.TheClipboard.Close()
+        return 1
+    except Exception:
+        return 0
+
+
+def getClipboard():
+    _require_interp(); _require_wx()
+    try:
+        if not wx.TheClipboard.Open():
+            return ""
+        try:
+            do = wx.TextDataObject()
+            if wx.TheClipboard.IsSupported(do.GetSupportedFormat()) \
+                    and wx.TheClipboard.GetData(do):
+                return do.GetText()
+            return ""
+        finally:
+            wx.TheClipboard.Close()
+    except Exception:
+        return ""
 
 
 def inputBox(prompt, default=""):

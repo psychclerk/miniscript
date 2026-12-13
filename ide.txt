@@ -64,6 +64,10 @@ TAB_CH = char(9)
 CR_CH = char(13)
 NL_CH = char(10)
 
+// view preferences, applied to every editor tab
+viewLineNums = 1
+viewWrap = 1
+
 trim = function(s)
     s = str(s)
     a = 0
@@ -714,6 +718,56 @@ clearOut = function()
     outEd.setReadOnly(1)
 end function
 
+// A chunk read from the child's log may END in the middle of an ANSI escape
+// sequence (the writer flushed between its bytes).  Emitting it as-is leaks
+// raw ESC bytes like "[91m" into the output pane.  These helpers find a
+// trailing incomplete escape so pollRun can hold it back until the rest of
+// the sequence arrives on the next poll.
+lastEsc = function(s)
+    i = s.len - 1
+    esc = char(27)
+    while i >= 0
+        if s[i] == esc then
+            return i
+        end if
+        i = i - 1
+    end while
+    return null
+end function
+
+// Is the escape sequence starting at tail[0] (an ESC char) complete?
+ansiTailComplete = function(tail)
+    if tail.len < 2 then
+        return 0
+    end if
+    if tail[1] != "[" then
+        return 1
+    end if
+    j = 2
+    while j < tail.len
+        if tail[j] >= "@" and tail[j] <= "~" then
+            return 1
+        end if
+        j = j + 1
+    end while
+    return 0
+end function
+
+// Split a polled chunk into (text to emit, bytes to hold back).
+ansiSplit = function(chunk)
+    k = lastEsc(chunk)
+    if k == null then
+        return [chunk, 0]
+    end if
+    if ansiTailComplete(chunk.slice(k, chunk.len - 1)) then
+        return [chunk, 0]
+    end if
+    if k > 0 then
+        return [chunk.slice(0, k - 1), chunk.len - k]
+    end if
+    return ["", chunk.len]
+end function
+
 // Double-click a "path:NNN: error" line in the output to jump to line NNN.
 onOutputJump = function()
     pos = outEd.getInsertionPoint()
@@ -851,8 +905,13 @@ pollRun = function()
     runLog.seek(outPos)
     chunk = runLog.read()
     if chunk != "" then
-        globals.outPos = outPos + len(chunk)
-        appendOut(chunk)
+        split = ansiSplit(chunk)
+        emit = split[0]
+        hold = split[1]
+        globals.outPos = outPos + len(chunk) - hold
+        if emit != "" then
+            appendOut(emit)
+        end if
         sb.setText("Running " + runLabel + "... " + str(round(time() - runStart, 1)) + "s", 1)
     end if
     rc = child.poll()
@@ -862,8 +921,13 @@ pollRun = function()
     // process exited: drain anything left, close the log, restore toolbar
     extra = runLog.read()
     while extra != ""
-        globals.outPos = outPos + len(extra)
-        appendOut(extra)
+        split = ansiSplit(extra)
+        emit = split[0]
+        hold = split[1]
+        globals.outPos = outPos + len(extra) - hold
+        if emit != "" then
+            appendOut(emit)
+        end if
         extra = runLog.read()
     end while
     runLog.close()
@@ -917,7 +981,8 @@ addTab = function(title, content, path)
     p = gui.panel(nb)
     sizer = gui.boxSizer("vertical")
     txt = gui.scintillaEditor(p, content, "miniscript")
-    txt.setLineNumbers(1)
+    txt.setLineNumbers(viewLineNums)
+    txt.setWrapMode(viewWrap)
     txt.setTabWidth(4)
 
     sizer.add(txt, 1, gui.EXPAND, 4)
@@ -997,6 +1062,12 @@ end function
 closeCurrentTab = function()
     idx = nb.getSelection()
     if idx != null and idx >= 0 then
+        tab = tabs[idx]
+        if tab.modified == 1 then
+            if gui.confirmBox("\"" + tab.title + "\" has unsaved changes. Close anyway?", "Close Tab") == 0 then
+                return
+            end if
+        end if
         nb.removePage(idx)
         tabs.remove(idx)
         globals.funcDirty = 1
@@ -1005,7 +1076,102 @@ closeCurrentTab = function()
 end function
 
 exitApp = function()
+    for t in tabs
+        if t.modified == 1 then
+            if gui.confirmBox("There are unsaved changes. Quit anyway?", "Exit") == 0 then
+                return
+            end if
+            break
+        end if
+    end for
     f.close()
+end function
+
+// =========================================================================
+// 9b. EDIT / VIEW / HELP COMMANDS
+// =========================================================================
+
+edTarget = function()
+    tab = getCurrentTab()
+    if tab == null then
+        return null
+    end if
+    return tab.editor
+end function
+
+edUndo = function()
+    ed = edTarget()
+    if ed != null then ed.undo()
+end function
+
+edRedo = function()
+    ed = edTarget()
+    if ed != null then ed.redo()
+end function
+
+edCut = function()
+    ed = edTarget()
+    if ed != null then ed.cut()
+end function
+
+edCopy = function()
+    ed = edTarget()
+    if ed != null then ed.copy()
+end function
+
+edPaste = function()
+    ed = edTarget()
+    if ed != null then ed.paste()
+end function
+
+edSelectAll = function()
+    ed = edTarget()
+    if ed != null then ed.selectAll()
+end function
+
+edGotoLine = function()
+    ed = edTarget()
+    if ed == null then
+        return
+    end if
+    ans = gui.inputBox("Go to line number:", "1")
+    if ans == null or ans == "" then
+        return
+    end if
+    n = val(ans)
+    if n == null or n < 1 then
+        return
+    end if
+    ed.gotoLine(n - 1)
+    ed.focus()
+end function
+
+toggleLineNums = function()
+    globals.viewLineNums = 1 - viewLineNums
+    for t in tabs
+        t.editor.setLineNumbers(viewLineNums)
+    end for
+    if viewLineNums == 1 then
+        sb.setText("Line numbers on", 1)
+    else
+        sb.setText("Line numbers off", 1)
+    end if
+end function
+
+toggleWrap = function()
+    globals.viewWrap = 1 - viewWrap
+    for t in tabs
+        t.editor.setWrapMode(viewWrap)
+    end for
+    if viewWrap == 1 then
+        sb.setText("Word wrap on", 1)
+    else
+        sb.setText("Word wrap off", 1)
+    end if
+end function
+
+showAbout = function()
+    gui.messageBox("MiniScript IDE\n\nA script editor written in MiniScript.\nRuns under the Python interpreter or the native Rust runtime.", "About")
 end function
 
 // =========================================================================
@@ -1015,7 +1181,9 @@ end function
 welcome = "// MiniScript IDE" + NL_CH
 welcome = welcome + "// Right panel: function search + navigation (click to jump)." + NL_CH
 welcome = welcome + "// Bottom pane: program output, errors, and run banner." + NL_CH
-welcome = welcome + "// Edit menu or Ctrl+F: find / replace in the current tab." + NL_CH
+welcome = welcome + "// Double-click a \"path:NNN: error\" output line to jump to it." + NL_CH
+welcome = welcome + "// Edit menu: undo/redo/clipboard, find/replace, go to line." + NL_CH
+welcome = welcome + "// View menu: line numbers and word wrap toggles." + NL_CH
 welcome = welcome + "// Run with the toolbar button or Ctrl+R / F5." + NL_CH + NL_CH
 welcome = welcome + "greet = function(name)" + NL_CH
 welcome = welcome + "    return \"hello, \" + name + \"!\"" + NL_CH
@@ -1047,13 +1215,29 @@ mb.addItem("File", "Close Tab", @closeCurrentTab)
 mb.addItem("File", "Exit", @exitApp)
 
 mb.addMenu("Edit")
+mb.addItem("Edit", "Undo\tCtrl+Z", @edUndo)
+mb.addItem("Edit", "Redo\tCtrl+Y", @edRedo)
+mb.addSeparator("Edit")
+mb.addItem("Edit", "Cut\tCtrl+X", @edCut)
+mb.addItem("Edit", "Copy\tCtrl+C", @edCopy)
+mb.addItem("Edit", "Paste\tCtrl+V", @edPaste)
+mb.addSeparator("Edit")
+mb.addItem("Edit", "Select All\tCtrl+A", @edSelectAll)
 mb.addItem("Edit", "Find...\tCtrl+F", @showFindReplace)
 mb.addItem("Edit", "Replace...\tCtrl+H", @showFindReplace)
+mb.addItem("Edit", "Go to Line...\tCtrl+G", @edGotoLine)
+
+mb.addMenu("View")
+mb.addItem("View", "Line Numbers [on]", @toggleLineNums)
+mb.addItem("View", "Word Wrap [on]", @toggleWrap)
 
 mb.addMenu("Run")
 mb.addItem("Run", "Run\tF5", @runCurrentScript)
 mb.addItem("Run", "Run\tCtrl+R", @runCurrentScript)
 mb.addItem("Run", "Stop", @stopScript)
+
+mb.addMenu("Help")
+mb.addItem("Help", "About", @showAbout)
 f.setMenuBar(mb)
 
 sb = gui.statusBar(f, 2)

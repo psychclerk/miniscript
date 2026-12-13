@@ -45,8 +45,100 @@ pub fn run_app(st: SharedState, ptr: *mut Interp) {
     );
 }
 
+fn parse_accel(combo: &str) -> Option<(egui::Key, bool, bool, bool)> {
+    let mut ctrl = false;
+    let mut shift = false;
+    let mut alt = false;
+    let mut key = None;
+    for part in combo.split('+') {
+        let p = part.trim();
+        let lower = p.to_ascii_lowercase();
+        match lower.as_str() {
+            "ctrl" | "cmd" | "control" => ctrl = true,
+            "shift" => shift = true,
+            "alt" | "option" => alt = true,
+            _ => {
+                key = if p.len() == 1 {
+                    let c = p.to_ascii_uppercase().as_bytes()[0];
+                    if c.is_ascii_uppercase() {
+                        Some(match c {
+                            b'A' => egui::Key::A,
+                            b'B' => egui::Key::B,
+                            b'C' => egui::Key::C,
+                            b'D' => egui::Key::D,
+                            b'E' => egui::Key::E,
+                            b'F' => egui::Key::F,
+                            b'G' => egui::Key::G,
+                            b'H' => egui::Key::H,
+                            b'I' => egui::Key::I,
+                            b'J' => egui::Key::J,
+                            b'K' => egui::Key::K,
+                            b'L' => egui::Key::L,
+                            b'M' => egui::Key::M,
+                            b'N' => egui::Key::N,
+                            b'O' => egui::Key::O,
+                            b'P' => egui::Key::P,
+                            b'Q' => egui::Key::Q,
+                            b'R' => egui::Key::R,
+                            b'S' => egui::Key::S,
+                            b'T' => egui::Key::T,
+                            b'U' => egui::Key::U,
+                            b'V' => egui::Key::V,
+                            b'W' => egui::Key::W,
+                            b'X' => egui::Key::X,
+                            b'Y' => egui::Key::Y,
+                            _ => egui::Key::Z,
+                        })
+                    } else if c.is_ascii_digit() {
+                        Some(match c {
+                            b'0' => egui::Key::Num0,
+                            b'1' => egui::Key::Num1,
+                            b'2' => egui::Key::Num2,
+                            b'3' => egui::Key::Num3,
+                            b'4' => egui::Key::Num4,
+                            b'5' => egui::Key::Num5,
+                            b'6' => egui::Key::Num6,
+                            b'7' => egui::Key::Num7,
+                            b'8' => egui::Key::Num8,
+                            _ => egui::Key::Num9,
+                        })
+                    } else {
+                        None
+                    }
+                } else {
+                    match lower.as_str() {
+                        "f1" => Some(egui::Key::F1),
+                        "f2" => Some(egui::Key::F2),
+                        "f3" => Some(egui::Key::F3),
+                        "f4" => Some(egui::Key::F4),
+                        "f5" => Some(egui::Key::F5),
+                        "f6" => Some(egui::Key::F6),
+                        "f7" => Some(egui::Key::F7),
+                        "f8" => Some(egui::Key::F8),
+                        "f9" => Some(egui::Key::F9),
+                        "f10" => Some(egui::Key::F10),
+                        "f11" => Some(egui::Key::F11),
+                        "f12" => Some(egui::Key::F12),
+                        "enter" | "return" => Some(egui::Key::Enter),
+                        "esc" | "escape" => Some(egui::Key::Escape),
+                        "tab" => Some(egui::Key::Tab),
+                        "space" => Some(egui::Key::Space),
+                        "up" => Some(egui::Key::ArrowUp),
+                        "down" => Some(egui::Key::ArrowDown),
+                        "left" => Some(egui::Key::ArrowLeft),
+                        "right" => Some(egui::Key::ArrowRight),
+                        _ => None,
+                    }
+                };
+            }
+        }
+    }
+    key.map(|k| (k, ctrl, shift, alt))
+}
+
 impl eframe::App for MsApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.handle_accelerators(ctx);
         let st = self.st.clone();
 
         self.render_menu_bar(ctx);
@@ -109,6 +201,30 @@ impl eframe::App for MsApp {
 }
 
 impl MsApp {
+    fn handle_accelerators(&mut self, ctx: &egui::Context) {
+        let st = self.st.clone();
+        let menus = st.borrow().menu_bar.clone();
+        let Some(menus) = menus else { return };
+        let snapshot = menus.borrow().clone();
+        for m in &snapshot {
+            for item in &m.items {
+                let Some(combo) = &item.accel else { continue };
+                let Some(f) = &item.cb else { continue };
+                let Some((key, ctrl, shift, alt)) = parse_accel(combo) else { continue };
+                let hit = ctx.input(|i| {
+                    i.key_pressed(key)
+                        && i.modifiers.ctrl == ctrl
+                        && i.modifiers.shift == shift
+                        && i.modifiers.alt == alt
+                        && i.modifiers.mac_cmd == false
+                });
+                if hit {
+                    st.borrow_mut().queue_call(f.clone(), vec![]);
+                }
+            }
+        }
+    }
+
     fn drain(&mut self) {
         let st = self.st.clone();
         let pending: Vec<(Value, Vec<Value>)> = st.borrow_mut().queue.drain(..).collect();
@@ -258,6 +374,7 @@ enum Desc {
         pending_scroll: bool,
         pending_focus: bool,
         line_nums: bool,
+        wrap: bool,
     },
     CheckBox(String, bool),
     Radio(String, bool),
@@ -308,6 +425,7 @@ fn describe(k: &Kind) -> Desc {
             pending_scroll,
             pending_focus,
             line_nums,
+            wrap,
             ..
         } => Desc::MultiText {
             text: text.clone(),
@@ -321,6 +439,7 @@ fn describe(k: &Kind) -> Desc {
             pending_scroll: *pending_scroll,
             pending_focus: *pending_focus,
             line_nums: *line_nums,
+            wrap: *wrap,
         },
         Kind::CheckBox { text, checked, .. } => Desc::CheckBox(text.clone(), *checked),
         Kind::Radio { text, checked } => Desc::Radio(text.clone(), *checked),
@@ -438,6 +557,7 @@ fn render_desc(ui: &mut Ui, st: &SharedState, id: usize, d: Desc) {
             pending_scroll,
             pending_focus,
             line_nums,
+            wrap,
         } => {
             let mut t = text.clone();
             ScrollArea::vertical()
@@ -475,13 +595,24 @@ fn render_desc(ui: &mut Ui, st: &SharedState, id: usize, d: Desc) {
                         );
                         gutter = gr;
                     }
-                    let avail_w = ui.available_width();
+                    // egui 0.29 disables word wrap via an infinite desired
+                    // width (the galley then lays each logical line out on a
+                    // single row and the scroll area gains a horizontal bar).
+                    let avail_w = if wrap { ui.available_width() } else { f32::INFINITY };
                     let edit = egui::TextEdit::multiline(&mut t)
                         .code_editor()
                         .hint_text(hint)
                         .desired_width(avail_w)
                         .desired_rows(rows);
-                    let out = edit.show(ui);
+                    let out = if wrap {
+                        edit.show(ui)
+                    } else {
+                        egui::ScrollArea::both()
+                            .id_salt(("mstext_area_h", id))
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| edit.show(ui))
+                            .inner
+                    };
                     if line_nums && gutter.width() > 0.0 {
                         let painter = ui.painter();
                         painter.rect_filled(gutter, 0.0, ui.visuals().faint_bg_color);
@@ -561,6 +692,7 @@ fn render_desc(ui: &mut Ui, st: &SharedState, id: usize, d: Desc) {
                     if resp.double_clicked() {
                         fire_binds(st, &binds, "doubleClick");
                     }
+                    let now_t = ui.input(|i| i.time);
                     st.borrow_mut().get_mut(id).map(|k| match k {
                         Kind::MultiText {
                             text,
@@ -570,11 +702,22 @@ fn render_desc(ui: &mut Ui, st: &SharedState, id: usize, d: Desc) {
                             pending_scroll,
                             pending_focus,
                             read_only,
+                            undo_stack,
+                            redo_stack,
+                            last_edit,
                             ..
                         } => {
                             if !*read_only {
+                                if changed && now_t - *last_edit > 0.7 {
+                                    undo_stack.push(text.clone());
+                                    if undo_stack.len() > 100 {
+                                        undo_stack.remove(0);
+                                    }
+                                    redo_stack.clear();
+                                }
                                 *text = t.clone();
                             }
+                            *last_edit = now_t;
                             *sel_start = ns;
                             *sel_end = ne;
                             *pending_range = None;
@@ -942,7 +1085,8 @@ mod tests {
                 text: String::new(), read_only: false, line_nums: false, tab_width: 4,
                 syntax: String::new(), hint: String::new(), on_change: None, binds: vec![],
                 sel_start: 0, sel_end: 0, pending_range: None, pending_scroll: false,
-                pending_focus: false,
+                pending_focus: false, wrap: true, undo_stack: Vec::new(),
+                redo_stack: Vec::new(), last_edit: 0.0,
             });
             let editor_sizer = s.add_widget(Kind::BoxSizer { vertical: true, items: vec![it(editor, 1, EXPAND)] });
             let editor_panel = s.add_widget(Kind::Panel { sizer: Some(editor_sizer), dialog: None });
@@ -978,7 +1122,8 @@ mod tests {
                 text: String::new(), read_only: true, line_nums: false, tab_width: 4,
                 syntax: String::new(), hint: String::new(), on_change: None, binds: vec![],
                 sel_start: 0, sel_end: 0, pending_range: None, pending_scroll: false,
-                pending_focus: false,
+                pending_focus: false, wrap: true, undo_stack: Vec::new(),
+                redo_stack: Vec::new(), last_edit: 0.0,
             });
             let out_sizer = s.add_widget(Kind::BoxSizer {
                 vertical: true, items: vec![it(head_sizer, 0, 0), it(out_ed, 1, EXPAND)],
@@ -1043,7 +1188,8 @@ mod tests {
                 text: body, read_only: false, line_nums: true, tab_width: 4,
                 syntax: String::new(), hint: String::new(), on_change: None, binds: vec![],
                 sel_start: 0, sel_end: 0, pending_range: None, pending_scroll: false,
-                pending_focus: false,
+                pending_focus: false, wrap: true, undo_stack: Vec::new(),
+                redo_stack: Vec::new(), last_edit: 0.0,
             });
             let sz = s.add_widget(Kind::BoxSizer { vertical: true, items: vec![it(ed, 1, EXPAND)] });
             root = s.add_widget(Kind::Panel { sizer: Some(sz), dialog: None });

@@ -34,6 +34,8 @@ pub struct MenuItemDef {
     pub label: String,
     pub cb: Option<Value>,
     pub sep: bool,
+    /// Accelerator parsed from a trailing "\tCtrl+X" in the label.
+    pub accel: Option<String>,
 }
 
 #[derive(Clone)]
@@ -92,6 +94,10 @@ pub enum Kind {
         pending_range: Option<(i64, i64)>,
         pending_scroll: bool,
         pending_focus: bool,
+        wrap: bool,
+        undo_stack: Vec<String>,
+        redo_stack: Vec<String>,
+        last_edit: f64,
     },
     ToolBar {
         tools: Vec<ToolDef>,

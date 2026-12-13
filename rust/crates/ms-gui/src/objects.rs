@@ -214,6 +214,10 @@ impl GuiMethod {
                         pending_range: None,
                         pending_scroll: false,
                         pending_focus: false,
+                        wrap: true,
+                        undo_stack: Vec::new(),
+                        redo_stack: Vec::new(),
+                        last_edit: 0.0,
                     })
                 });
                 Ok(wrap_widget(st, id))
@@ -367,6 +371,35 @@ impl GuiMethod {
                 });
                 Ok(Value::Null)
             }
+            "setClipboard" => {
+                let t = args.first().map(|v| GuiState::label_of(v)).unwrap_or_default();
+                clip_set(&t);
+                Ok(Value::Null)
+            }
+            "getClipboard" => Ok(Value::str(clip_get())),
+            "confirmBox" => {
+                let msg = args.first().map(|v| GuiState::label_of(v)).unwrap_or_default();
+                let title = match args.get(1) {
+                    None | Some(Value::Null) => "Confirm".to_string(),
+                    Some(v) => v.display(),
+                };
+                #[cfg(not(target_os = "linux"))]
+                {
+                    let yes = rfd::MessageDialog::new()
+                        .set_title(&title)
+                        .set_description(&msg)
+                        .set_buttons(rfd::MessageButtons::YesNo)
+                        .set_level(rfd::MessageLevel::Info)
+                        .show()
+                        == rfd::MessageDialogResult::Yes;
+                    Ok(Value::num(if yes { 1.0 } else { 0.0 }))
+                }
+                #[cfg(target_os = "linux")]
+                {
+                    let _ = (msg, title);
+                    Ok(Value::Null)
+                }
+            }
             "fileOpen" | "fileSave" => {
                 let dir = args.first().map(|v| v.display()).unwrap_or_default();
                 let wildcard = args.get(1).map(|v| v.display()).unwrap_or_default();
@@ -376,7 +409,7 @@ impl GuiMethod {
                     None => Value::str(""),
                 })
             }
-            "confirmBox" | "inputBox" => Ok(Value::Null),
+            "inputBox" => Ok(Value::Null),
             _ => err(MsErr::key(format!("gui has no function '{}'", name))),
         }
     }
@@ -527,6 +560,42 @@ pub struct WidgetMethod {
     pub name: String,
 }
 
+fn clip_set(s: &str) -> bool {
+    (|| -> Result<(), arboard::Error> {
+        let mut cb = arboard::Clipboard::new()?;
+        cb.set_text(s.to_string())?;
+        Ok(())
+    })()
+    .is_ok()
+}
+
+fn clip_get() -> String {
+    (|| -> Result<String, arboard::Error> {
+        let mut cb = arboard::Clipboard::new()?;
+        cb.get_text()
+    })()
+    .unwrap_or_default()
+}
+
+fn push_undo_if_editable(k: &mut Kind) {
+    if let Kind::MultiText { read_only, .. } = &*k {
+        if *read_only {
+            return;
+        }
+    }
+    push_undo(k);
+}
+
+fn push_undo(k: &mut Kind) {
+    if let Kind::MultiText { text, undo_stack, redo_stack, .. } = k {
+        undo_stack.push(text.clone());
+        if undo_stack.len() > 100 {
+            undo_stack.remove(0);
+        }
+        redo_stack.clear();
+    }
+}
+
 fn get_text(k: &Kind) -> String {
     match k {
         Kind::Label { text }
@@ -585,6 +654,9 @@ impl WidgetMethod {
                 let t = GuiState::label_of(&v);
                 st_call(&st, |s| match s.get_mut(id) {
                     Some(k) => {
+                        if t != get_text(k) {
+                            push_undo(k);
+                        }
                         set_text(k, &t);
                         match k {
                             Kind::CheckBox { checked, .. } => *checked = v.truth(),
@@ -969,21 +1041,30 @@ impl WidgetMethod {
             "appendText" => {
                 let t = args.first().map(|v| GuiState::label_of(v)).unwrap_or_default();
                 st_call(&st, |s| match s.get_mut(id) {
-                    Some(Kind::MultiText { text, .. }) => {
-                        text.push_str(&t);
-                        Ok(Value::Null)
+                    Some(k) => {
+                        if !t.is_empty() {
+                            push_undo_if_editable(k);
+                        }
+                        if let Kind::MultiText { text, .. } = k {
+                            text.push_str(&t);
+                            return Ok(Value::Null);
+                        }
+                        err(MsErr::ty("appendText requires a text editor"))
                     }
-                    _ => err(MsErr::ty("appendText requires a text editor")),
+                    None => err(MsErr::null("stale widget reference")),
                 })
             }
             "clearAll" => st_call(&st, |s| match s.get_mut(id) {
-                Some(Kind::MultiText { text, sel_start, sel_end, .. }) => {
-                    text.clear();
-                    *sel_start = 0;
-                    *sel_end = 0;
+                Some(k) => {
+                    push_undo_if_editable(k);
+                    if let Kind::MultiText { text, sel_start, sel_end, .. } = k {
+                        text.clear();
+                        *sel_start = 0;
+                        *sel_end = 0;
+                    }
                     Ok(Value::Null)
                 }
-                _ => Ok(Value::Null),
+                None => Ok(Value::Null),
             }),
             "setReadOnly" => {
                 let f = matches!(args.first(), Some(v) if v.truth());
@@ -1019,6 +1100,141 @@ impl WidgetMethod {
                         Ok(Value::Null)
                     }
                     _ => Ok(Value::Null),
+                })
+            }
+            "undo" => st_call(&st, |s| match s.get_mut(id) {
+                Some(Kind::MultiText { text, undo_stack, redo_stack, pending_range, pending_focus, .. }) => {
+                    match undo_stack.pop() {
+                        Some(prev) => {
+                            redo_stack.push(text.clone());
+                            *text = prev;
+                            *pending_range = Some((0, 0));
+                            *pending_focus = true;
+                            Ok(Value::Null)
+                        }
+                        None => Ok(Value::Null),
+                    }
+                }
+                _ => Ok(Value::Null),
+            }),
+            "redo" => st_call(&st, |s| match s.get_mut(id) {
+                Some(Kind::MultiText { text, undo_stack, redo_stack, pending_range, pending_focus, .. }) => {
+                    match redo_stack.pop() {
+                        Some(next) => {
+                            undo_stack.push(text.clone());
+                            *text = next;
+                            *pending_range = Some((0, 0));
+                            *pending_focus = true;
+                            Ok(Value::Null)
+                        }
+                        None => Ok(Value::Null),
+                    }
+                }
+                _ => Ok(Value::Null),
+            }),
+            "cut" | "copy" => {
+                let is_cut = name == "cut";
+                let picked = st_call(&st, |s| match s.get(id) {
+                    Some(Kind::MultiText { text, sel_start, sel_end, read_only, .. }) => {
+                        let chars: Vec<char> = text.chars().collect();
+                        let a = (*sel_start).max(0) as usize;
+                        let b = (*sel_end).max(0) as usize;
+                        let (a, b) = (a.min(b).min(chars.len()), b.max(a).min(chars.len()));
+                        if b > a {
+                            Ok(Some((chars[a..b].iter().collect::<String>(), a, b, *read_only)))
+                        } else {
+                            Ok(None)
+                        }
+                    }
+                    _ => Ok(None),
+                })?;
+                match picked {
+                    Some((sel, a, b, read_only)) => {
+                        clip_set(&sel);
+                        if is_cut && !read_only {
+                            st_call(&st, |s| match s.get_mut(id) {
+                                Some(k) => {
+                                    push_undo(k);
+                                    if let Kind::MultiText { text, sel_start, sel_end, pending_range, .. } = k {
+                                        let chars: Vec<char> = text.chars().collect();
+                                        let a = a.min(chars.len());
+                                        let b2 = b.max(a).min(chars.len());
+                                        let mut out: String = chars[..a].iter().collect();
+                                        out.extend(chars[b2..].iter());
+                                        *text = out;
+                                        *sel_start = a as i64;
+                                        *sel_end = a as i64;
+                                        *pending_range = Some((a as i64, a as i64));
+                                    }
+                                    Ok(Value::Null)
+                                }
+                                None => Ok(Value::Null),
+                            })?;
+                        }
+                        Ok(Value::Null)
+                    }
+                    None => Ok(Value::Null),
+                }
+            }
+            "paste" => {
+                if let Some(Kind::MultiText { read_only, .. }) = st.borrow().get(id) {
+                    if *read_only {
+                        return Ok(Value::Null);
+                    }
+                }
+                let ins = clip_get();
+                if ins.is_empty() {
+                    return Ok(Value::Null);
+                }
+                st_call(&st, |s| match s.get_mut(id) {
+                    Some(k) => {
+                        push_undo(k);
+                        if let Kind::MultiText { text, sel_start, sel_end, pending_range, .. } = k {
+                            let chars: Vec<char> = text.chars().collect();
+                            let a = (*sel_start).max(0) as usize;
+                            let b = (*sel_end).max(0) as usize;
+                            let (a, b) = (a.min(b).min(chars.len()), b.max(a).min(chars.len()));
+                            let ins_chars: Vec<char> = ins.chars().collect();
+                            let mut out: String = chars[..a].iter().collect();
+                            out.extend(ins_chars.iter());
+                            out.extend(chars[b..].iter());
+                            let end = (a + ins_chars.len()) as i64;
+                            *text = out;
+                            *sel_start = end;
+                            *sel_end = end;
+                            *pending_range = Some((end, end));
+                        }
+                        Ok(Value::Null)
+                    }
+                    None => Ok(Value::Null),
+                })
+            }
+            "setWrapMode" => {
+                let f = matches!(args.first(), Some(v) if v.truth());
+                st_call(&st, |s| match s.get_mut(id) {
+                    Some(Kind::MultiText { wrap, .. }) => {
+                        *wrap = f;
+                        Ok(Value::Null)
+                    }
+                    _ => Ok(Value::Null),
+                })
+            }
+            "getCurrentLine" => st_call(&st, |s| match s.get(id) {
+                Some(Kind::MultiText { text, sel_start, sel_end, .. }) => {
+                    let pos = (*sel_start).min(*sel_end).max(0) as usize;
+                    let chars: Vec<char> = text.chars().collect();
+                    let n = chars[..pos.min(chars.len())].iter().filter(|c| **c == '\n').count();
+                    Ok(Value::num(n as f64))
+                }
+                _ => Ok(Value::num(0.0)),
+            }),
+            "getLineText" => {
+                let line = int_arg(&args, 0, 0);
+                st_call(&st, |s| match s.get(id) {
+                    Some(Kind::MultiText { text, .. }) => {
+                        Ok(Value::str(text.split('\n').nth(line.max(0) as usize).unwrap_or("").to_string()))
+                    }
+                    _ => Ok(Value::str("")),
                 })
             }
             "getInsertionPoint" => st_call(&st, |s| match s.get(id) {
@@ -1280,12 +1496,17 @@ impl HostObj for MenuBarObj {
                     let menu = a.first().map(|v| v.display()).unwrap_or_default();
                     let label = a.get(1).map(|v| GuiState::label_of(v)).unwrap_or_default();
                     let cb = a.get(2).cloned().unwrap_or(Value::Null);
+                    let (label, accel) = match label.split_once('\t') {
+                        Some((l, combo)) => (l.to_string(), Some(combo.trim().to_string())),
+                        None => (label, None),
+                    };
                     let mut ms = menus.borrow_mut();
                     if let Some(m) = ms.iter_mut().find(|m| m.title == menu) {
                         m.items.push(MenuItemDef {
                             label,
                             cb: if matches!(cb, Value::Null) { None } else { Some(cb) },
                             sep: false,
+                            accel,
                         });
                     }
                     Ok(Value::Null)
@@ -1297,7 +1518,7 @@ impl HostObj for MenuBarObj {
                     let menu = a.first().map(|v| v.display()).unwrap_or_default();
                     let mut ms = menus.borrow_mut();
                     if let Some(m) = ms.iter_mut().find(|m| m.title == menu) {
-                        m.items.push(MenuItemDef { label: String::new(), cb: None, sep: true });
+                        m.items.push(MenuItemDef { label: String::new(), cb: None, sep: true, accel: None });
                     }
                     Ok(Value::Null)
                 }

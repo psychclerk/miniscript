@@ -1343,6 +1343,7 @@ dependencies = [
 name = "ms-gui"
 version = "0.1.0"
 dependencies = [
+ "arboard",
  "eframe",
  "ms-core",
  "rfd",
