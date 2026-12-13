@@ -254,8 +254,20 @@ impl Parser {
             }
             return Ok(Stmt::MultiAssign { targets, values, line });
         }
-        // no-paren command call: print 42, a 5, etc.
-        if !matches!(self.peek(), Tok::Eol | Tok::Eof) && !self.is_kw("else") {
+        // no-paren command call: print 42, a 5, etc.  A keyword that cannot
+        // begin an expression ends the statement instead of starting an
+        // argument (mirrors the Python parser): inside brackets EOLs are
+        // suppressed, so a call as the last statement of a function literal
+        // used as a call argument is followed directly by ``end function``.
+        let ends_stmt = match self.peek() {
+            Tok::Eol | Tok::Eof => true,
+            Tok::Kw(k) => !matches!(
+                *k,
+                "function" | "new" | "not" | "null" | "true" | "false"
+            ),
+            _ => false,
+        };
+        if !ends_stmt {
             let mut args = vec![self.parse_expr()?];
             while self.eat_op(",") {
                 self.skip_eols();

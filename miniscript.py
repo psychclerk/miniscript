@@ -1344,6 +1344,10 @@ COMPARISONS = {"==", "!=", "<", "<=", ">", ">="}
 # comparisons, so ordinary variable lookups pay a single `in` check instead
 # of four failed `==` comparisons on the hottest eval path.
 _SCOPE_NAMES = frozenset(("self", "locals", "outer", "globals"))
+
+# Keywords that may begin an expression.  Any other keyword token ends a
+# statement instead of starting a no-paren command-call argument.
+_EXPR_START_KWS = frozenset(("function", "new", "not", "null", "true", "false"))
 # Interned scope-name constants: used as Var names / frame keys so dict
 # lookups against them are identity-fast (sys.intern'd strings compare by
 # pointer, not content).
@@ -1575,8 +1579,15 @@ class Parser:
                 self.skip_eol()
                 values.append(self.parse_expr())
             return A.MultiAssign(targets, values, line)
-        # End of statement, or implicit-result expression statement.
-        if t.type in ("EOL", "EOF") or (t.type == "KW" and t.text in ("else", "else if")):
+        # End of statement, or implicit-result expression statement.  A
+        # keyword that cannot begin an expression also ends the statement:
+        # inside a bracketed context EOLs are suppressed, so without this a
+        # call statement followed by ``end function``/``return`` (e.g. the
+        # last statement of a function literal used as a call argument) was
+        # mis-parsed as a no-paren command call with a keyword argument.
+        if t.type in ("EOL", "EOF") or (
+            t.type == "KW" and t.text not in _EXPR_START_KWS
+        ):
             return A.ExprStmt(head, line)
         # Otherwise: a no-paren command call.  Parse comma-separated args
         # to the end of the line (or until 'else'/'else if').

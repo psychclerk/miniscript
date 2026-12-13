@@ -11,13 +11,12 @@ sizer.add(label, 0, gui.EXPAND + gui.ALL, 8)
 field = gui.textField(panel, "world")
 sizer.add(field, 0, gui.EXPAND + gui.ALL, 8)
 
-greet = function()
+btn = gui.button(panel, "Greet")
+btn.onClick(function()
     msg = "Hello, " + field.getValue() + "!"
     gui.messageBox(msg)
-end function
-
-btn = gui.button(panel, "Greet")
-btn.onClick(greet)
+    return null
+end function)
 
 app = gui.app
 app.setTitle("MiniScript Rust GUI")
