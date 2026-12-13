@@ -2471,6 +2471,7 @@ class MSScintilla(MSWidget):
         try:
             self._wx.SetText(as_str(text))
             self._wx.Colourise(0, -1)
+            self._updateLineNumberWidth()
         except Exception as e:
             raise GUIError("scintilla.setText failed: {}".format(e))
 
@@ -2479,11 +2480,15 @@ class MSScintilla(MSWidget):
         except Exception: return ""
 
     def appendText(self, text):
-        try: self._wx.AppendText(as_str(text))
+        try:
+            self._wx.AppendText(as_str(text))
+            self._updateLineNumberWidth()
         except Exception: pass
 
     def clearAll(self):
-        try: self._wx.ClearAll()
+        try:
+            self._wx.ClearAll()
+            self._updateLineNumberWidth()
         except Exception: pass
 
     def getLineCount(self):
@@ -2506,6 +2511,26 @@ class MSScintilla(MSWidget):
         try: self._wx.SetTabWidth(int(as_num(n, 4)))
         except Exception: pass
 
+    def _updateLineNumberWidth(self):
+        """Size the line-number margin for the current line count.
+
+        Width adapts between 3 and 5 digits so deep files (up to 99999
+        lines) keep every line number fully visible.
+        """
+        try:
+            stc = self._wx
+            if stc.GetMarginWidth(0) <= 0:
+                return
+            digits = len(str(max(1, stc.GetLineCount())))
+            if digits < 3:
+                digits = 3
+            elif digits > 5:
+                digits = 5
+            w = stc.TextWidth(wx.stc.STC_STYLE_LINENUMBER, "9" * digits)
+            stc.SetMarginWidth(0, w + scaled_px(10))
+        except Exception:
+            pass
+
     def setLineNumbers(self, flag):
         """Toggle a line-number margin on the left edge."""
         try:
@@ -2513,6 +2538,7 @@ class MSScintilla(MSWidget):
             if truthy(flag):
                 stc.SetMarginType(0, wx.stc.STC_MARGIN_NUMBER)
                 stc.SetMarginWidth(0, scaled_px(36))
+                self._updateLineNumberWidth()
             else:
                 stc.SetMarginWidth(0, 0)
         except Exception:
@@ -2534,6 +2560,7 @@ class MSScintilla(MSWidget):
         try:
             self._wx.SetText(as_str(text))
             self._wx.Colourise(0, -1)
+            self._updateLineNumberWidth()
         except Exception as e:
             raise GUIError("scintilla.setValue failed: {}".format(e))
 

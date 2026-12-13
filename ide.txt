@@ -667,9 +667,41 @@ end function
 // 7. OUTPUT PANE
 // =========================================================================
 
+// Strip ANSI escape sequences (color codes etc.) from captured output so
+// the output pane shows clean text.  Handles CSI (ESC [ ... final byte in
+// @-~) and the simple two-character ESC sequences.
+stripAnsi = function(s)
+    esc = char(27)
+    out = ""
+    pos = 0
+    n = len(s)
+    while pos < n
+        if pos == 0 then
+            k = s.indexOf(esc)
+        else
+            k = s.indexOf(esc, pos - 1)
+        end if
+        if k == null then
+            out = out + s.slice(pos)
+            break
+        end if
+        if k > pos then out = out + s.slice(pos, k - 1)
+        if k + 1 < n and s[k + 1] == "[" then
+            j = k + 2
+            while j < n and not (s[j] >= "@" and s[j] <= "~")
+                j = j + 1
+            end while
+            pos = j + 1
+        else
+            pos = k + 2
+        end if
+    end while
+    return out
+end function
+
 appendOut = function(s)
     outEd.setReadOnly(0)
-    outEd.appendText(str(s))
+    outEd.appendText(stripAnsi(str(s)))
     outEd.setReadOnly(1)
     if followBox.getValue() == 1 then
         outEd.gotoLine(outEd.getLineCount() - 1)
