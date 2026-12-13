@@ -561,7 +561,7 @@ class Compiler(object):
         f = e.func
         if type(f) is ms.Var:
             args = ", ".join(self.expr(a) for a in e.args)
-            return "{}({})".format(mangle(f.name), args)
+            return "_ms_call_direct({}, {})".format(mangle(f.name), args)
         return self.call_from_callee(f, e.args)
 
     def call_from_callee(self, f, args):
@@ -607,6 +607,9 @@ def compile_ms_to_py(source, source_name="<input>"):
         c.out.append(line)
     c.emit("")
     c.emit("# --- program (from {}) ---".format(source_name))
+    # Match the --jit runtime: allow deep (compiled) recursion instead of
+    # dying with a default-limit RecursionError in standalone output.
+    c.emit("_sys.setrecursionlimit(100000)")
     c.emit("try:")
     c.indent += 1
     c.compile_body(stmts)
@@ -721,6 +724,9 @@ _MS_STRING = _MsType("string")
 _MS_LIST = _MsType("list")
 _MS_MAP = _MsType("map")
 _MS_FUNCTION = _MsType("function")
+
+
+_MS_TYPE_EXT = {"string": {}, "list": {}, "map": {}, "number": {}}
 
 
 class _MsGlobals(object):
@@ -1297,8 +1303,16 @@ def _ms_setindex(o, idx, v):
 
 def _ms_member(o, name):
     t = type(o)
+    if t is _MsType:
+        v = _MS_TYPE_EXT.get(o.name, {}).get(name, _MS_NOTFOUND)
+        if v is not _MS_NOTFOUND:
+            return v
+        raise KeyError("Key Error: '{}' not found".format(name))
     if t is dict:
         v = _ms_map_lookup(o, name)
+        if v is not _MS_NOTFOUND:
+            return v
+        v = _MS_TYPE_EXT["map"].get(name, _MS_NOTFOUND)
         if v is not _MS_NOTFOUND:
             return v
         if name in _MS_MAP_METHODS:
@@ -1307,14 +1321,23 @@ def _ms_member(o, name):
             return None
         raise KeyError("Key Error: '{}' not found".format(name))
     if t is _pyb.list:
+        v = _MS_TYPE_EXT["list"].get(name, _MS_NOTFOUND)
+        if v is not _MS_NOTFOUND:
+            return v
         if name in _MS_LIST_METHODS:
             return _MS_INTRINSICS[name]
         raise KeyError("Key Error: '{}' not found in list".format(name))
     if t is _pyb.str:
+        v = _MS_TYPE_EXT["string"].get(name, _MS_NOTFOUND)
+        if v is not _MS_NOTFOUND:
+            return v
         if name in _MS_STRING_METHODS:
             return _MS_INTRINSICS[name]
         raise KeyError("Key Error: '{}' not found in string".format(name))
     if t is int or t is float:
+        v = _MS_TYPE_EXT["number"].get(name, _MS_NOTFOUND)
+        if v is not _MS_NOTFOUND:
+            return v
         if name == "toString":
             return toString
         raise KeyError("Key Error: '{}' not found in number".format(name))
@@ -1336,6 +1359,9 @@ def _ms_member_soft(o, name):
 
 def _ms_setmember(o, name, v):
     t = type(o)
+    if t is _MsType:
+        _MS_TYPE_EXT[o.name][name] = v
+        return
     if t is dict:
         o[name] = v
         return
@@ -1369,10 +1395,29 @@ def _ms_mauto(o, name):
     return v
 
 
+def _ms_call_raw(fn, args):
+    # Mirrors the interpreter's invoke() for non-function values:
+    # calling a non-callable with 0 args returns the value itself;
+    # with args it is an error (E_CALL, or E_NULL for null).
+    if callable(fn):
+        return fn(*args)
+    if not args:
+        return fn
+    if fn is None:
+        raise TypeError("Null Reference Exception: calling null")
+    raise TypeError("Too Many Arguments (value is not callable)")
+
+
+def _ms_call_direct(fn, *args):
+    if getattr(fn, "_ms_user", False):
+        return fn(*args, _ms_self=None)
+    return _ms_call_raw(fn, _pyb.list(args))
+
+
 def _ms_call_value(fn, args):
     if getattr(fn, "_ms_user", False):
         return fn(*args, _ms_self=None)
-    return fn(*args)
+    return _ms_call_raw(fn, args)
 
 
 def _ms_mcall(obj_thunk, name, argthunks):
@@ -1385,7 +1430,7 @@ def _ms_mcall(obj_thunk, name, argthunks):
         return fn(*args)
     if getattr(fn, "_ms_user", False):
         return fn(*args, _ms_self=o)
-    return fn(*args)
+    return _ms_call_raw(fn, args)
 
 
 def _ms_icall(obj_thunk, idx_thunk, argthunks):
@@ -1395,7 +1440,7 @@ def _ms_icall(obj_thunk, idx_thunk, argthunks):
     args = [t() for t in argthunks]
     if getattr(fn, "_ms_user", False):
         return fn(*args, _ms_self=o)
-    return fn(*args)
+    return _ms_call_raw(fn, args)
 
 
 def _ms_call_expr(fn_thunk, argthunks):
