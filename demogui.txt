@@ -1,0 +1,556 @@
+// =========================================================================
+// demogui.txt -- a showcase of every gui widget in MiniScript
+//
+// Run under either engine:
+//     python miniscript.py demogui.txt
+//     msrun demogui.txt --gui
+//
+// Pages in the notebook cover: basic widgets, text entry, choices,
+// sliders/progress, list & tree views, date/time widgets, pickers,
+// rich views (HTML/Markdown/code editor), a scrolled button grid and
+// a spreadsheet. The Dialogs menu and toolbar exercise every built-in
+// dialog. Status field 2 reports the last event.
+//
+// Not shown: gui.image/gui.bitmap (need an image file on disk),
+// gui.webView (native web engine, not available in the Rust GUI),
+// gui.dialog/showModal (modal semantics differ between engines).
+// =========================================================================
+
+import gui
+
+app = gui.app()
+f = gui.frame("MiniScript GUI Widget Showcase", 1100, 780)
+
+// ---------------------------------------------------------------------
+// 1. Status bar + helpers
+// ---------------------------------------------------------------------
+
+sb = gui.statusBar(f, 2)
+sb.setText("Ready", 0)
+
+say = function(msg)
+    sb.setText("" + msg, 1)
+end function
+
+// All event handlers accept one optional argument: the Python engine
+// fires change events with no args, the Rust engine passes the new
+// value. Handlers read widget state directly, so they work on both.
+
+// ---------------------------------------------------------------------
+// 2. Built-in dialog handlers
+// ---------------------------------------------------------------------
+
+dlgMessage = function()
+    gui.messageBox("Hello from MiniScript!\n\nThis is gui.messageBox.", "Message")
+    say("messageBox shown")
+end function
+
+dlgError = function()
+    gui.errorBox("Something went wrong (well, not really -- this is a demo).", "Error")
+    say("errorBox shown")
+end function
+
+dlgConfirm = function()
+    r = gui.confirmBox("Do you like MiniScript so far?", "Confirm")
+    if r == 1 then
+        say("confirmBox: Yes")
+    else
+        say("confirmBox: No")
+    end if
+end function
+
+dlgChoice = function()
+    r = gui.choiceBox("Save changes to \"Widget Demo\" before closing?", "Unsaved Changes", "Save,Continue without saving,Cancel")
+    if r == 0 then
+        say("choiceBox: Save")
+    else if r == 1 then
+        say("choiceBox: Continue without saving")
+    else
+        say("choiceBox: Cancel")
+    end if
+end function
+
+onInput = function(v = null)
+    if v == null or v == "" then
+        say("inputBox: cancelled")
+    else
+        say("inputBox: hello, " + v + "!")
+    end if
+end function
+
+dlgInput = function()
+    gui.inputBox("What is your name?", "World", @onInput)
+end function
+
+onColour = function(c = null)
+    if c == null then
+        say("colourDialog: cancelled")
+    else
+        say("colourDialog: rgb(" + c.r + ", " + c.g + ", " + c.b + ")")
+    end if
+end function
+
+dlgColour = function()
+    gui.colourDialog([70, 130, 180], @onColour)
+end function
+
+onFont = function(ft = null)
+    if ft == null then
+        say("fontDialog: cancelled")
+    else
+        say("fontDialog: " + ft.face + " " + ft.pointSize + "pt")
+    end if
+end function
+
+dlgFont = function()
+    gui.fontDialog(null, @onFont)
+end function
+
+dlgOpen = function()
+    p = gui.fileOpen("", "MiniScript|*.txt;*.ms|All Files|*.*")
+    if p == "" then
+        say("fileOpen: cancelled")
+    else
+        say("fileOpen: " + p)
+    end if
+end function
+
+dlgSave = function()
+    p = gui.fileSave("", "Text|*.txt|All Files|*.*")
+    if p == "" then
+        say("fileSave: cancelled")
+    else
+        say("fileSave: " + p)
+    end if
+end function
+
+dlgDir = function()
+    p = gui.dirOpen("")
+    if p == "" then
+        say("dirOpen: cancelled")
+    else
+        say("dirOpen: " + p)
+    end if
+end function
+
+quitDemo = function()
+    f.close()
+end function
+
+// ---------------------------------------------------------------------
+// 3. Menu bar (accelerators: Ctrl/Alt/Shift combos, F-keys)
+// ---------------------------------------------------------------------
+
+mb = gui.menuBar()
+mb.addMenu("File")
+mb.addItem("File", "Quit\tCtrl+Q", @quitDemo)
+
+mb.addMenu("Dialogs")
+mb.addItem("Dialogs", "Message...\tCtrl+M", @dlgMessage)
+mb.addItem("Dialogs", "Error...", @dlgError)
+mb.addItem("Dialogs", "Confirm...", @dlgConfirm)
+mb.addItem("Dialogs", "3-Button Choice...", @dlgChoice)
+mb.addItem("Dialogs", "Text Input...\tCtrl+I", @dlgInput)
+mb.addSeparator("Dialogs")
+mb.addItem("Dialogs", "Colour...\tCtrl+Shift+C", @dlgColour)
+mb.addItem("Dialogs", "Font...\tCtrl+Shift+F", @dlgFont)
+mb.addSeparator("Dialogs")
+mb.addItem("Dialogs", "Open File...\tCtrl+O", @dlgOpen)
+mb.addItem("Dialogs", "Save File...", @dlgSave)
+mb.addItem("Dialogs", "Choose Directory...", @dlgDir)
+f.setMenuBar(mb)
+
+// ---------------------------------------------------------------------
+// 4. Toolbar
+// ---------------------------------------------------------------------
+
+tb = gui.toolBar(f)
+tb.addTool("Message", @dlgMessage, null, "Show a message box")
+tb.addTool("Confirm", @dlgConfirm, null, "Yes/No question")
+tb.addTool("Choice", @dlgChoice, null, "Save / Continue / Cancel")
+tb.addTool("Input", @dlgInput, null, "Single-line text entry")
+tb.addTool("Colour", @dlgColour, null, "Pick a colour")
+tb.addTool("Font", @dlgFont, null, "Pick a font")
+tb.addSeparator()
+tb.addTool("Quit", @quitDemo, null, "Leave the demo")
+
+// ---------------------------------------------------------------------
+// 5. Notebook scaffolding
+// ---------------------------------------------------------------------
+
+nb = gui.notebook(f)
+mainPanel = gui.panel(f)
+mainSizer = gui.boxSizer("vertical")
+mainSizer.add(nb, 1, gui.EXPAND)
+mainPanel.setSizer(mainSizer)
+f.setPanel(mainPanel)
+
+// Each page: a panel with a vertical sizer. newPage returns [panel, sizer].
+newPage = function(title)
+    p = gui.panel(nb)
+    v = gui.boxSizer("vertical")
+    p.setSizer(v)
+    nb.addPage(title, p)
+    return [p, v]
+end function
+
+// A horizontal row panel inside a page sizer.
+newRow = function(page)
+    row = gui.panel(page[0])
+    h = gui.boxSizer("horizontal")
+    row.setSizer(h)
+    page[1].add(row, 0, gui.EXPAND + gui.ALL, 4)
+    return [row, h]
+end function
+
+// ---------------------------------------------------------------------
+// 6. Page: Basic widgets
+// ---------------------------------------------------------------------
+
+pgBasic = newPage("Basic")
+pgBasic[1].add(gui.label(pgBasic[0], "Labels, static lines, buttons, toggle, check and radio buttons, hyperlink."), 0, gui.ALL, 8)
+pgBasic[1].add(gui.staticLine(pgBasic[0]), 0, gui.EXPAND + gui.ALL, 4)
+
+r1 = newRow(pgBasic)
+btnHello = gui.button(r1[0], "Say hello")
+r1[1].add(btnHello, 0, gui.ALL, 4)
+btnHello.onClick(function()
+    say("button clicked!")
+end function)
+
+tgl = gui.toggleButton(r1[0], "Toggle me")
+r1[1].add(tgl, 0, gui.ALL, 4)
+
+chk = gui.checkBox(r1[0], "Check me", 1)
+r1[1].add(chk, 0, gui.ALL, 4)
+
+radA = gui.radioButton(r1[0], "Radio A", 1)
+r1[1].add(radA, 0, gui.ALL, 4)
+radB = gui.radioButton(r1[0], "Radio B")
+r1[1].add(radB, 0, gui.ALL, 4)
+
+r2 = newRow(pgBasic)
+btnRead = gui.button(r2[0], "Read control values")
+r2[1].add(btnRead, 0, gui.ALL, 4)
+btnRead.onClick(function()
+    if tgl.getValue() == 1 then
+        t = "on"
+    else
+        t = "off"
+    end if
+    if radA.getValue() == 1 then
+        rd = "A"
+    else
+        rd = "B"
+    end if
+    say("toggle: " + t + ", check: " + chk.getValue() + ", radio: " + rd)
+end function)
+
+hlink = gui.hyperlink(r2[0], "MiniScript.org", "https://miniscript.org")
+r2[1].add(hlink, 0, gui.ALL, 8)
+
+pgBasic[1].addStretchSpacer(1)
+
+// ---------------------------------------------------------------------
+// 7. Page: Text entry
+// ---------------------------------------------------------------------
+
+pgText = newPage("Text")
+pgText[1].add(gui.label(pgText[0], "Single-line, search, multi-line and rich text. Type to see change events in the status bar; press Enter in the first field for onEnter."), 0, gui.ALL, 8)
+
+r3 = newRow(pgText)
+r3[1].add(gui.label(r3[0], "TextField:"), 0, gui.ALL, 4)
+txtName = gui.textField(r3[0], "edit me")
+r3[1].add(txtName, 1, gui.EXPAND + gui.ALL, 4)
+txtName.onChange(function(v = null)
+    say("textField: " + txtName.getValue())
+end function)
+txtName.onEnter(function(v = null)
+    say("textField Enter: " + txtName.getValue())
+end function)
+
+r4 = newRow(pgText)
+r4[1].add(gui.label(r4[0], "Search:"), 0, gui.ALL, 4)
+txtSearch = gui.searchCtrl(r4[0], "")
+txtSearch.setDescriptiveText("type to filter")
+r4[1].add(txtSearch, 1, gui.EXPAND + gui.ALL, 4)
+txtSearch.onChange(function(v = null)
+    say("search: " + txtSearch.getValue())
+end function)
+
+pgText[1].add(gui.label(pgText[0], "Multi-line:"), 0, gui.ALL, 4)
+txtMulti = gui.multilineText(pgText[0], "Line one\nLine two\nLine three")
+pgText[1].add(txtMulti, 1, gui.EXPAND + gui.ALL, 4)
+txtMulti.onChange(function(v = null)
+    say("multiline changed, length " + txtMulti.getValue().len)
+end function)
+
+pgText[1].add(gui.label(pgText[0], "Rich text:"), 0, gui.ALL, 4)
+txtRich = gui.richText(pgText[0], "Rich text control -- styled text area.")
+pgText[1].add(txtRich, 1, gui.EXPAND + gui.ALL, 4)
+
+// ---------------------------------------------------------------------
+// 8. Page: Choices (choice, comboBox, listBox)
+// ---------------------------------------------------------------------
+
+pgChoice = newPage("Choices")
+pgChoice[1].add(gui.label(pgChoice[0], "Dropdowns and list boxes."), 0, gui.ALL, 8)
+
+r5 = newRow(pgChoice)
+r5[1].add(gui.label(r5[0], "Choice:"), 0, gui.ALL, 4)
+dd = gui.choice(r5[0], ["Red", "Green", "Blue"])
+r5[1].add(dd, 1, gui.EXPAND + gui.ALL, 4)
+dd.onSelect(function(v = null)
+    say("choice: " + dd.getSelection())
+end function)
+
+r5[1].add(gui.label(r5[0], "ComboBox:"), 0, gui.ALL, 4)
+combo = gui.comboBox(r5[0], ["One", "Two", "Three"])
+r5[1].add(combo, 1, gui.EXPAND + gui.ALL, 4)
+combo.onSelect(function(v = null)
+    say("comboBox: " + combo.getSelection())
+end function)
+
+pgChoice[1].add(gui.label(pgChoice[0], "ListBox:"), 0, gui.ALL, 4)
+lb = gui.listBox(pgChoice[0])
+lb.addItem("Alpha")
+lb.addItem("Beta")
+lb.addItem("Gamma")
+lb.addItem("Delta")
+pgChoice[1].add(lb, 1, gui.EXPAND + gui.ALL, 4)
+lb.onSelect(function(v = null)
+    say("listBox selected index " + lb.getSelection())
+end function)
+lb.onActivate(function(v = null)
+    say("listBox double-clicked index " + lb.getSelection())
+end function)
+
+// ---------------------------------------------------------------------
+// 9. Page: Sliders, spinners and progress
+// ---------------------------------------------------------------------
+
+pgSlide = newPage("Sliders")
+pgSlide[1].add(gui.label(pgSlide[0], "Slider drives the gauge; spin control is independent."), 0, gui.ALL, 8)
+
+sld = gui.slider(pgSlide[0], 0, 100, 40)
+pgSlide[1].add(sld, 0, gui.EXPAND + gui.ALL, 8)
+sld.onChange(function(v = null)
+    g1.setValue(sld.getValue())
+    say("slider: " + sld.getValue())
+end function)
+
+r6 = newRow(pgSlide)
+r6[1].add(gui.label(r6[0], "Spin:"), 0, gui.ALL, 4)
+spin = gui.spinCtrl(r6[0], 0, 100, 10)
+r6[1].add(spin, 0, gui.ALL, 4)
+spin.onChange(function(v = null)
+    say("spin: " + spin.getValue())
+end function)
+
+btnPulse = gui.button(r6[0], "Pulse bar")
+r6[1].add(btnPulse, 0, gui.ALL, 4)
+btnPulse.onClick(function()
+    pb.pulse()
+    say("progressBar pulsing")
+end function)
+
+pgSlide[1].add(gui.label(pgSlide[0], "Gauge:"), 0, gui.ALL, 4)
+g1 = gui.gauge(pgSlide[0], 100)
+g1.setValue(40)
+pgSlide[1].add(g1, 0, gui.EXPAND + gui.ALL, 4)
+
+pgSlide[1].add(gui.label(pgSlide[0], "Progress bar:"), 0, gui.ALL, 4)
+pb = gui.progressBar(pgSlide[0], 100)
+pb.setValue(60)
+pgSlide[1].add(pb, 0, gui.EXPAND + gui.ALL, 4)
+
+// ---------------------------------------------------------------------
+// 10. Page: Lists and trees
+// ---------------------------------------------------------------------
+
+pgList = newPage("Lists")
+pgList[1].add(gui.label(pgList[0], "Report list view with columns, and a tree."), 0, gui.ALL, 8)
+
+lc = gui.listCtrl(pgList[0])
+lc.addColumn("Language", 180)
+lc.addColumn("Year", 80)
+lc.addRow(["MiniScript", 2018])
+lc.addRow(["Python", 1991])
+lc.addRow(["Rust", 2010])
+pgList[1].add(lc, 1, gui.EXPAND + gui.ALL, 4)
+lc.onSelect(function(v = null)
+    say("listCtrl row " + lc.getSelectedRow())
+end function)
+
+r7 = newRow(pgList)
+btnAddRow = gui.button(r7[0], "Add row")
+r7[1].add(btnAddRow, 0, gui.ALL, 4)
+btnAddRow.onClick(function()
+    lc.addRow(["New item", 2024])
+    say("listCtrl now has " + lc.getRowCount() + " rows")
+end function)
+
+btnCell = gui.button(r7[0], "Edit cell 0,0")
+r7[1].add(btnCell, 0, gui.ALL, 4)
+btnCell.onClick(function()
+    lc.setCell(0, 0, "MiniScript!")
+    say("cell (0,0) set")
+end function)
+
+pgList[1].add(gui.label(pgList[0], "Tree:"), 0, gui.ALL, 4)
+tr = gui.treeCtrl(pgList[0])
+tr.addItem("", "Fruits")
+tr.addItem("Fruits", "Apple")
+tr.addItem("Fruits", "Pear")
+tr.addItem("", "Animals")
+tr.addItem("Animals", "Cat")
+tr.addItem("Animals", "Dog")
+tr.expandAll()
+pgList[1].add(tr, 1, gui.EXPAND + gui.ALL, 4)
+tr.onSelect(function(v = null)
+    say("tree: " + tr.getSelection())
+end function)
+
+// ---------------------------------------------------------------------
+// 11. Page: Dates and times
+// ---------------------------------------------------------------------
+
+pgDate = newPage("Dates")
+pgDate[1].add(gui.label(pgDate[0], "Date picker, time picker and calendar. 'Show values' reads all three."), 0, gui.ALL, 8)
+
+pgDate[1].add(gui.label(pgDate[0], "Date picker:"), 0, gui.ALL, 4)
+dp = gui.datePicker(pgDate[0])
+dp.setValue({"year": 2025, "month": 6, "day": 15})
+pgDate[1].add(dp, 0, gui.ALL, 4)
+
+pgDate[1].add(gui.label(pgDate[0], "Time picker:"), 0, gui.ALL, 4)
+tp = gui.timePicker(pgDate[0])
+tp.setValue(13, 45, 0)
+pgDate[1].add(tp, 0, gui.ALL, 4)
+
+pgDate[1].add(gui.label(pgDate[0], "Calendar:"), 0, gui.ALL, 4)
+cal = gui.calendar(pgDate[0])
+cal.setDate(2025, 6, 15)
+pgDate[1].add(cal, 1, gui.EXPAND + gui.ALL, 4)
+
+r8 = newRow(pgDate)
+btnDate = gui.button(r8[0], "Show values")
+r8[1].add(btnDate, 0, gui.ALL, 4)
+btnDate.onClick(function()
+    d = dp.getValue()
+    t = tp.getValue()
+    c = cal.getDate()
+    say("date " + d.year + "-" + d.month + "-" + d.day + ", time " + t.hour + ":" + t.minute + ":" + t.second + ", calendar " + c.year + "-" + c.month + "-" + c.day)
+end function)
+
+// ---------------------------------------------------------------------
+// 12. Page: Pickers
+// ---------------------------------------------------------------------
+
+pgPick = newPage("Pickers")
+pgPick[1].add(gui.label(pgPick[0], "Colour, font, directory and file picker controls."), 0, gui.ALL, 8)
+
+r9 = newRow(pgPick)
+r9[1].add(gui.label(r9[0], "Colour:"), 0, gui.ALL, 4)
+cp = gui.colourPicker(r9[0])
+cp.setColour(70, 130, 180)
+r9[1].add(cp, 0, gui.ALL, 4)
+
+r9[1].add(gui.label(r9[0], "Font:"), 0, gui.ALL, 4)
+fp = gui.fontPicker(r9[0])
+r9[1].add(fp, 1, gui.EXPAND + gui.ALL, 4)
+
+r10 = newRow(pgPick)
+r10[1].add(gui.label(r10[0], "Directory:"), 0, gui.ALL, 4)
+dirp = gui.dirPicker(r10[0])
+r10[1].add(dirp, 1, gui.EXPAND + gui.ALL, 4)
+
+r11 = newRow(pgPick)
+r11[1].add(gui.label(r11[0], "File:"), 0, gui.ALL, 4)
+filep = gui.filePicker(r11[0])
+r11[1].add(filep, 1, gui.EXPAND + gui.ALL, 4)
+
+r12 = newRow(pgPick)
+btnPick = gui.button(r12[0], "Show picker values")
+r12[1].add(btnPick, 0, gui.ALL, 4)
+btnPick.onClick(function()
+    c = cp.getColour()
+    ft = fp.getSelectedFont()
+    say("colour rgb(" + c.r + "," + c.g + "," + c.b + "), font " + ft.face + " " + ft.pointSize + "pt, dir " + dirp.getPath() + ", file " + filep.getPath())
+end function)
+
+// ---------------------------------------------------------------------
+// 13. Page: Rich views (HTML, Markdown, code editor)
+// ---------------------------------------------------------------------
+
+pgView = newPage("Views")
+pgView[1].add(gui.label(pgView[0], "Splitter with an HTML window and a Markdown view; below, a code editor with line numbers and MiniScript highlighting."), 0, gui.ALL, 8)
+
+vs = gui.splitter(pgView[0])
+hw = gui.panel(vs)
+mdHost = gui.panel(vs)
+vs.splitHorizontally(hw, mdHost, 200)
+
+hwEd = gui.htmlWindow(hw, "<h2>HTML window</h2><p>Rendered with <b>gui.htmlWindow</b> -- supports basic HTML.</p>")
+hwSizer = gui.boxSizer("vertical")
+hwSizer.add(hwEd, 1, gui.EXPAND)
+hw.setSizer(hwSizer)
+
+md = gui.markdownView(mdHost, "# Markdown view\n\n- rendered from **Markdown**\n- via `gui.markdownView`")
+mdSizer = gui.boxSizer("vertical")
+mdSizer.add(md, 1, gui.EXPAND)
+mdHost.setSizer(mdSizer)
+
+ed = gui.scintillaEditor(pgView[0], "// MiniScript code editor\nsay = function(msg)\n    print msg\nend function\nsay(\"highlighted!\")", "miniscript")
+ed.setLineNumbers(1)
+pgView[1].add(ed, 1, gui.EXPAND + gui.ALL, 4)
+
+// ---------------------------------------------------------------------
+// 14. Page: Scrolled window + grid sizer
+// ---------------------------------------------------------------------
+
+pgScroll = newPage("Scroll")
+pgScroll[1].add(gui.label(pgScroll[0], "A scrolled window hosting a 3x4 grid sizer of buttons."), 0, gui.ALL, 8)
+
+sw = gui.scrolledWindow(pgScroll[0])
+gs = gui.gridSizer(3, 4)
+sw.setSizer(gs)
+for i in range(1, 12)
+    b = gui.button(sw, "Button " + i)
+    gs.add(b, 0, gui.ALL, 6)
+    b.onClick(function()
+        say("grid button clicked")
+    end function)
+end for
+pgScroll[1].add(sw, 1, gui.EXPAND + gui.ALL, 8)
+
+// ---------------------------------------------------------------------
+// 15. Page: Spreadsheet
+// ---------------------------------------------------------------------
+
+pgGrid = newPage("Spreadsheet")
+pgGrid[1].add(gui.label(pgGrid[0], "A spreadsheet grid (gui.grid / gui.spreadsheet). Edit cells to fire change events."), 0, gui.ALL, 8)
+
+gr = gui.grid(pgGrid[0], 6, 4)
+gr.setColLabel(0, "Item")
+gr.setColLabel(1, "Qty")
+gr.setColLabel(2, "Price")
+gr.setColLabel(3, "Notes")
+gr.setCell(0, 0, "Coffee")
+gr.setCell(0, 1, "2")
+gr.setCell(0, 2, "3.50")
+gr.setCell(1, 0, "Tea")
+gr.setCell(1, 1, "1")
+gr.setCell(1, 2, "2.80")
+gr.setCellColour(0, 0, 255, 250, 205)
+gr.setEditable(1)
+pgGrid[1].add(gr, 1, gui.EXPAND + gui.ALL, 4)
+
+// ---------------------------------------------------------------------
+// 16. Run
+// ---------------------------------------------------------------------
+
+f.center()
+f.show()
+say("demo ready -- " + nb.getPageCount() + " pages")
+app.run()

@@ -3850,7 +3850,7 @@ def dirOpen(default_dir=""):
     return p
 
 
-def colourDialog(initial=(0, 0, 0)):
+def colourDialog(initial=(0, 0, 0), cb=NULL):
     _require_interp(); _require_wx()
     try:
         c = wx.Colour(int(initial[0]), int(initial[1]), int(initial[2])) \
@@ -3863,21 +3863,27 @@ def colourDialog(initial=(0, 0, 0)):
     if dlg.ShowModal() == wx.ID_OK:
         col = dlg.GetColourData().GetColour()
         dlg.Destroy()
-        return MSMap({"r": col.Red(), "g": col.Green(), "b": col.Blue()})
+        result = MSMap({"r": col.Red(), "g": col.Green(), "b": col.Blue()})
+        if cb is not NULL and cb is not None:
+            _invoke_callback(cb, [result])
+        return result
     dlg.Destroy()
     return NULL
 
 
-def fontDialog():
+def fontDialog(initial=NULL, cb=NULL):
     _require_interp(); _require_wx()
     dlg = wx.FontDialog(_top_parent(), wx.FontData())
     if dlg.ShowModal() == wx.ID_OK:
         f = dlg.GetFontData().GetChosenFont()
         dlg.Destroy()
-        return MSMap({"face": f.GetFaceName(),
-                       "pointSize": f.GetPointSize(),
-                       "bold": 1 if f.GetWeight() > wx.NORMAL_WEIGHT else 0,
-                       "italic": 1 if f.GetStyle() == wx.ITALIC else 0})
+        result = MSMap({"face": f.GetFaceName(),
+                        "pointSize": f.GetPointSize(),
+                        "bold": 1 if f.GetWeight() > wx.NORMAL_WEIGHT else 0,
+                        "italic": 1 if f.GetStyle() == wx.ITALIC else 0})
+        if cb is not NULL and cb is not None:
+            _invoke_callback(cb, [result])
+        return result
     dlg.Destroy()
     return NULL
 

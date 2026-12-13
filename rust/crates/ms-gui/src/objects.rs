@@ -674,7 +674,12 @@ impl GuiMethod {
                 .iter()
                 .map(|s| s.to_string())
                 .collect();
-                let cb = args.first().cloned().unwrap_or(Value::Null);
+                // Accept (cb) or (initial, cb) -- the callback is whichever
+                // argument is a function.
+                let cb = match args.first() {
+                    Some(v @ (Value::Func(_) | Value::Foreign(_))) => Some(v.clone()),
+                    _ => args.get(1).cloned(),
+                };
                 let _ = st_call(&st, |s| {
                     let dlg = s.add_widget(Kind::Panel {
                         sizer: None,
@@ -682,7 +687,7 @@ impl GuiMethod {
                             title: "Choose a font".to_string(),
                             size: (380.0, 240.0),
                             open: true,
-                            kind: DialogKind::Font { faces, sel: 0, size: 12.0, bold: false, italic: false, cb: Some(cb), target: None },
+                            kind: DialogKind::Font { faces, sel: 0, size: 12.0, bold: false, italic: false, cb, target: None },
                         }),
                     });
                     s.dialogs.push(dlg);
