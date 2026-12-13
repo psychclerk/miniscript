@@ -1071,7 +1071,14 @@ closeCurrentTab = function()
     if idx != null and idx >= 0 then
         tab = tabs[idx]
         if tab.modified == 1 then
-            if gui.confirmBox("\"" + tab.title + "\" has unsaved changes. Close anyway?", "Close Tab") == 0 then
+            r = gui.choiceBox("Save changes to \"" + tab.title + "\" before closing?", "Unsaved Changes", "Save,Continue without saving,Cancel")
+            if r == 0 then
+                nb.setSelection(idx)
+                saveFile()
+                if tab.modified == 1 then
+                    return
+                end if
+            else if r == 2 then
                 return
             end if
         end if

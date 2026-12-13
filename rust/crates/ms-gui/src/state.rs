@@ -373,3 +373,51 @@ impl GuiState {
 }
 
 pub type SharedState = Rc<RefCell<GuiState>>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn close_request_without_handler_closes() {
+        let st: SharedState = Rc::new(RefCell::new(GuiState::new()));
+        st.borrow_mut().running = true;
+        assert!(!st.borrow_mut().request_close());
+        assert!(!st.borrow().running);
+        assert!(st.borrow().queue.is_empty());
+    }
+
+    #[test]
+    fn close_request_with_handler_defers_to_hook() {
+        let st: SharedState = Rc::new(RefCell::new(GuiState::new()));
+        st.borrow_mut().running = true;
+        st.borrow_mut().on_close = Some(Value::num(1.0));
+        assert!(st.borrow_mut().request_close());
+        assert!(st.borrow().close_pending);
+        assert!(st.borrow().running);
+        assert_eq!(st.borrow().queue.len(), 1);
+        assert!(st.borrow().queue[0].2, "queued entry must be a close check");
+    }
+
+    #[test]
+    fn close_request_while_pending_closes_without_rearm() {
+        let st: SharedState = Rc::new(RefCell::new(GuiState::new()));
+        st.borrow_mut().running = true;
+        st.borrow_mut().on_close = Some(Value::num(1.0));
+        assert!(st.borrow_mut().request_close());
+        assert!(!st.borrow_mut().request_close());
+        assert!(!st.borrow().running);
+        assert_eq!(st.borrow().queue.len(), 1, "no second hook queued");
+    }
+
+    #[test]
+    fn force_close_bypasses_hook() {
+        let st: SharedState = Rc::new(RefCell::new(GuiState::new()));
+        st.borrow_mut().running = true;
+        st.borrow_mut().on_close = Some(Value::num(1.0));
+        st.borrow_mut().force_close = true;
+        assert!(!st.borrow_mut().request_close());
+        assert!(!st.borrow().running);
+        assert!(st.borrow().queue.is_empty());
+    }
+}
