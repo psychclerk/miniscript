@@ -171,15 +171,15 @@ fn sections(text: &str, p: &Palette) -> Vec<(Range<usize>, Color32)> {
             while i < n && (chars[i].is_alphanumeric() || chars[i] == '_') {
                 i += 1;
             }
+            // Plain identifiers stay out of the section list: build_job's
+            // default-color gap fill covers them (a transparent section
+            // would render the text invisibly).
             let word: String = chars[start..i].iter().collect();
-            let color = if KEYWORDS.contains(&word.as_str()) {
-                p.keyword
+            if KEYWORDS.contains(&word.as_str()) {
+                out.push((start..i, p.keyword));
             } else if BUILTINS.contains(&word.as_str()) {
-                p.builtin
-            } else {
-                Color32::TRANSPARENT
-            };
-            out.push((start..i, color));
+                out.push((start..i, p.builtin));
+            }
             continue;
         }
         i += 1;
@@ -214,8 +214,16 @@ mod tests {
     fn string_doubling_and_escapes() {
         let p = palette(true);
         let got = sections("\"a\\\"b\" \"c\"\"d\" z", &p);
-        assert_eq!(got.len(), 3);
+        assert_eq!(got.len(), 2);
         assert_eq!(got[1].0.start, 7);
-        assert_eq!(got[2].0.start, 14);
+    }
+
+    #[test]
+    fn plain_identifiers_are_gaps_not_transparent() {
+        let p = palette(true);
+        let got = sections("scriptDir = \"\"", &p);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].0, 12..14);
+        assert_ne!(got[0].1, Color32::TRANSPARENT);
     }
 }
