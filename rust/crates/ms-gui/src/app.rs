@@ -47,7 +47,8 @@ impl eframe::App for MsApp {
         self.render_menu_bar(ctx);
         self.render_toolbar(ctx);
 
-        if let Some(root) = st.borrow().root {
+        let root = st.borrow().root;
+        if let Some(root) = root {
             CentralPanel::default().show(ctx, |ui| {
                 render_inner(ui, &st, root);
             });
@@ -153,9 +154,12 @@ impl MsApp {
         let st = self.st.clone();
         let tid = st.borrow().toolbar;
         let Some(tid) = tid else { return };
-        let tools: Vec<ToolDef> = match st.borrow().get(tid) {
-            Some(Kind::ToolBar { tools }) => tools.clone(),
-            _ => vec![],
+        let tools: Vec<ToolDef> = {
+            let s = st.borrow();
+            match s.get(tid) {
+                Some(Kind::ToolBar { tools }) => tools.clone(),
+                _ => vec![],
+            }
         };
         if tools.is_empty() {
             return;
