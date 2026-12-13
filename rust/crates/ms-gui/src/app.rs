@@ -398,7 +398,7 @@ fn render_desc(ui: &mut Ui, st: &SharedState, id: usize, d: Desc) {
             }
             if resp.changed() {
                 if let Some(f) = on_change {
-                    st.borrow_mut().queue_call(f, vec![Value::str(t.clone())]);
+                    st.borrow_mut().queue_call(f, vec![]);
                 }
             }
             if enter {
@@ -502,7 +502,7 @@ fn render_desc(ui: &mut Ui, st: &SharedState, id: usize, d: Desc) {
                     });
                     if changed && !read_only {
                         if let Some(f) = on_change {
-                            st.borrow_mut().queue_call(f, vec![Value::str(t.clone())]);
+                            st.borrow_mut().queue_call(f, vec![]);
                         }
                     }
                 });
@@ -519,7 +519,7 @@ fn render_desc(ui: &mut Ui, st: &SharedState, id: usize, d: Desc) {
                     _ => {}
                 });
                 if let Some(Some(f)) = f {
-                    st.borrow_mut().queue_call(f, vec![Value::num(c as i64 as f64)]);
+                    st.borrow_mut().queue_call(f, vec![]);
                 }
             }
         }
@@ -544,7 +544,7 @@ fn render_desc(ui: &mut Ui, st: &SharedState, id: usize, d: Desc) {
                     _ => {}
                 });
                 if let Some(Some(f)) = f {
-                    st.borrow_mut().queue_call(f, vec![Value::num(v)]);
+                    st.borrow_mut().queue_call(f, vec![]);
                 }
             }
         }
@@ -566,7 +566,7 @@ fn render_desc(ui: &mut Ui, st: &SharedState, id: usize, d: Desc) {
                             _ => {}
                         });
                         if let Some(Some(f)) = f {
-                            st.borrow_mut().queue_call(f, vec![Value::num(i as f64)]);
+                            st.borrow_mut().queue_call(f, vec![]);
                         }
                     }
                 }
@@ -594,7 +594,7 @@ fn render_desc(ui: &mut Ui, st: &SharedState, id: usize, d: Desc) {
                                         _ => {}
                                     });
                                     if let Some(Some(f)) = f {
-                                        st.borrow_mut().queue_call(f, vec![Value::num(r as f64)]);
+                                        st.borrow_mut().queue_call(f, vec![]);
                                     }
                                 }
                             }
@@ -619,7 +619,7 @@ fn render_desc(ui: &mut Ui, st: &SharedState, id: usize, d: Desc) {
                                 _ => {}
                             });
                             if let Some(Some(f)) = f {
-                                st.borrow_mut().queue_call(f, vec![Value::num(i as f64)]);
+                                st.borrow_mut().queue_call(f, vec![]);
                             }
                         }
                     }
@@ -638,7 +638,7 @@ fn render_desc(ui: &mut Ui, st: &SharedState, id: usize, d: Desc) {
                             _ => {}
                         });
                         if let Some(Some(f)) = f {
-                            st.borrow_mut().queue_call(f, vec![Value::num(i as f64)]);
+                            st.borrow_mut().queue_call(f, vec![]);
                         }
                     }
                 }
