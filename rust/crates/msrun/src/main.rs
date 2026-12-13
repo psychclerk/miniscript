@@ -47,6 +47,13 @@ fn wants_gui(src: &str) -> bool {
 }
 
 fn main() -> ExitCode {
+    // Make any crash visible even when launched without a console (stderr is
+    // discarded for double-clicked GUI programs on Windows).
+    std::panic::set_hook(Box::new(|info| {
+        let msg = format!("msrun crashed: {}", info);
+        eprintln!("{}", msg);
+        ms_gui::show_error_dialog(&msg);
+    }));
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut gui = false;
     let mut _unbuffered = false;

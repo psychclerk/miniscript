@@ -141,6 +141,12 @@ fn parse_accel(combo: &str) -> Option<(egui::Key, bool, bool, bool)> {
 
 impl eframe::App for MsApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.do_update(ctx);
+    }
+}
+
+impl MsApp {
+    pub fn do_update(&mut self, ctx: &egui::Context) {
         self.handle_accelerators(ctx);
         let st = self.st.clone();
 
@@ -1906,5 +1912,95 @@ mod tests {
                 CentralPanel::default().show(ctx, |ui| render_inner(ui, &st, root));
             });
         }
+    }
+
+    #[test]
+    fn full_frame_update_offscreen() {
+        let st: SharedState = Rc::new(RefCell::new(GuiState::new()));
+        let mut ids: Vec<usize> = Vec::new();
+        let root;
+        {
+            let mut s = st.borrow_mut();
+            let label = s.add_widget(Kind::Label { text: "hi".into() });
+            let tree = s.add_widget(Kind::Tree {
+                children: vec![(String::new(), vec!["root".into()]), ("root".into(), vec!["a".into(), "b".into()])],
+                sel: Some("root/a".into()),
+                expanded: vec!["root".into()],
+                on_select: None,
+                on_activate: None,
+            });
+            let spin = s.add_widget(Kind::Spin { min: 0, max: 10, val: 5, on_change: None });
+            let img = s.add_widget(Kind::ImageWidget { path: "missing.png".into() });
+            let link = s.add_widget(Kind::Hyperlink { text: "egui".into(), url: "https://egui.rs".into() });
+            let dp = s.add_widget(Kind::DatePicker { y: 2024, m: 6, d: 15, on_change: None });
+            let tp = s.add_widget(Kind::TimePicker { h: 12, m: 30, s: 0, on_change: None });
+            let cal = s.add_widget(Kind::Calendar { y: 2024, m: 6, day: 15 });
+            let cp = s.add_widget(Kind::ColourPicker { rgb: [1, 2, 3] });
+            let fp = s.add_widget(Kind::FontPicker { face: "Hack".into(), size: 12.0, bold: false, italic: false });
+            let dir = s.add_widget(Kind::DirPicker { path: ".".into() });
+            let file = s.add_widget(Kind::FilePicker { path: "f.txt".into(), save: false });
+            let html = s.add_widget(Kind::HtmlView { content: "<b>x</b>".into(), markdown: false });
+            let md = s.add_widget(Kind::HtmlView { content: "# md".into(), markdown: true });
+            let grid = s.add_widget(Kind::GridView {
+                rows: 2, cols: 2,
+                cells: vec![vec!["1".into(), "2".into()], vec!["3".into(), "4".into()]],
+                col_labels: vec!["C0".into(), "C1".into()],
+                row_labels: vec![],
+                col_widths: vec![], row_heights: vec![],
+                editable: true, on_cell_change: None, on_cell_select: None,
+            });
+            for w in [label, tree, spin, img, link, dp, tp, cal, cp, fp, dir, file, html, md, grid] {
+                ids.push(w);
+            }
+            let sz = s.add_widget(Kind::BoxSizer {
+                vertical: false,
+                items: ids.iter().map(|&w| it(w, 1, EXPAND)).collect(),
+            });
+            root = s.add_widget(Kind::Panel { sizer: Some(sz), dialog: None });
+            s.root = Some(root);
+            s.status = vec!["ready".into()];
+            s.status_fields = 1;
+            s.menu_bar = Some(Rc::new(RefCell::new(vec![MenuDef {
+                title: "File".into(),
+                items: vec![MenuItemDef {
+                    label: "Open\tCtrl+O".into(),
+                    cb: None,
+                    sep: false,
+                    accel: Some("Ctrl+O".into()),
+                }],
+            }])));
+            let dlg_panel = |s: &mut GuiState, kind: DialogKind| {
+                let p = s.add_widget(Kind::Panel {
+                    sizer: None,
+                    dialog: Some(DialogInfo {
+                        title: "dlg".into(),
+                        size: (300.0, 200.0),
+                        open: true,
+                        kind,
+                    }),
+                });
+                s.dialogs.push(p);
+                p
+            };
+            dlg_panel(&mut s, DialogKind::Custom);
+            dlg_panel(&mut s, DialogKind::Colour { rgb: [10, 20, 30], cb: None, target: Some(cp) });
+            dlg_panel(&mut s, DialogKind::Font { faces: vec!["Hack".into(), "serif".into()], sel: 0, size: 12.0, bold: false, italic: false, cb: None, target: Some(fp) });
+            dlg_panel(&mut s, DialogKind::Prompt { prompt: "n?".into(), text: "1".into(), cb: None });
+        }
+        let mut app = MsApp { st: st.clone(), ptr: SendPtr(std::ptr::null_mut()) };
+        st.borrow_mut().running = true;
+        let ctx = egui::Context::default();
+        for pass in 0..4 {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1000.0, 700.0))),
+                time: Some(pass as f64),
+                ..Default::default()
+            };
+            ctx.run(input, |ctx| {
+                app.do_update(ctx);
+            });
+        }
+        assert!(st.borrow().running);
+        assert_eq!(st.borrow().dialogs.len(), 4, "dialogs stay open without user action");
     }
 }

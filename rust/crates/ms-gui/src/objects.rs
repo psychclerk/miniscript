@@ -640,10 +640,9 @@ impl GuiMethod {
             "run" => {
                 let ptr: *mut Interp = interp;
                 if let Err(m) = app::run_app(st, ptr) {
-                    err(MsErr::new(
-                        "E_GUI",
-                        &format!("{} (the script needs a graphical session)", m),
-                    ))?;
+                    let msg = format!("{} (the script needs a graphical session)", m);
+                    crate::show_error_dialog(&msg);
+                    err(MsErr::new("E_GUI", &msg))?;
                 }
                 Ok(Value::Null)
             }

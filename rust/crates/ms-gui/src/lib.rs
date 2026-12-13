@@ -29,3 +29,21 @@ pub fn install(interp: &mut Interp, argv: Vec<String>) {
     let m = ms_core::value::Value::Foreign(Rc::new(objects::GuiModule { st }));
     interp.native_modules.insert("gui".to_string(), m);
 }
+
+/// Show a fatal-error dialog so crashes and GUI failures are visible even
+/// when the process was launched without a console (e.g. double-clicked on
+/// Windows, where stderr goes nowhere).  A no-op on Linux, where msrun is
+/// always run from a terminal.
+pub fn show_error_dialog(msg: &str) {
+    #[cfg(not(target_os = "linux"))]
+    {
+        rfd::MessageDialog::new()
+            .set_title("msrun")
+            .set_description(msg)
+            .show();
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let _ = msg;
+    }
+}
