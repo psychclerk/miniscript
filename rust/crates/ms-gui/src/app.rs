@@ -860,11 +860,29 @@ fn render_desc(ui: &mut Ui, st: &SharedState, id: usize, d: Desc) {
                     // width (the galley then lays each logical line out on a
                     // single row and the scroll area gains a horizontal bar).
                     let avail_w = if wrap { ui.available_width() } else { f32::INFINITY };
+                    // Code editors (the ones with a line-number gutter) get
+                    // MiniScript syntax highlighting via a custom layouter;
+                    // output panes stay plain.
+                    let mut layouter =
+                        |ui: &egui::Ui, text: &str, wrap_width: f32| -> std::sync::Arc<egui::Galley> {
+                            if line_nums && text.len() <= 500_000 {
+                                crate::highlight::layout(ui, text, wrap_width)
+                            } else {
+                                let job = egui::text::LayoutJob::simple(
+                                    text.to_owned(),
+                                    font_id.clone(),
+                                    ui.visuals().text_color(),
+                                    wrap_width,
+                                );
+                                ui.fonts(|f| f.layout_job(job))
+                            }
+                        };
                     let edit = egui::TextEdit::multiline(&mut t)
                         .code_editor()
                         .hint_text(hint)
                         .desired_width(avail_w)
-                        .desired_rows(rows);
+                        .desired_rows(rows)
+                        .layouter(&mut layouter);
                     let out = if wrap {
                         edit.show(ui)
                     } else {

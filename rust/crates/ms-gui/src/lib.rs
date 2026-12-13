@@ -4,6 +4,7 @@
 //! `subprocess`, `builtins`, `tempfile`).
 
 pub mod bridge;
+pub mod highlight;
 
 mod app;
 mod objects;
