@@ -12,9 +12,12 @@
 //! [`Value::Foreign`] and [`Interp::native_modules`] -- see the `ms-gui`
 //! crate, which exposes a wx-style `gui` module backed by egui.
 
+pub mod bc;
+pub mod compile;
 pub mod error;
 pub mod format;
 pub mod interp;
+pub mod vm;
 pub mod intrinsics;
 pub mod lexer;
 pub mod mt19937;

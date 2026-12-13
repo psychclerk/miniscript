@@ -46,6 +46,7 @@ pub enum Stmt {
     Import { specs: Vec<(String, String)>, line: u32 },
 }
 
+#[derive(Debug)]
 pub struct ParseErr {
     pub msg: String,
     pub line: u32,

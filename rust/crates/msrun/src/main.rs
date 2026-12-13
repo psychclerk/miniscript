@@ -90,14 +90,44 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     dbg(&format!("args: {:?}", args));
     let mut gui = false;
+    let mut vm = false;
+    let mut compile_out: Option<String> = None;
     let mut _unbuffered = false;
     let mut positional: Vec<String> = Vec::new();
     let mut i = 0usize;
     while i < args.len() {
         match args[i].as_str() {
             "--gui" => gui = true,
+            "--vm" => vm = true,
+            "--compile" => {
+                // msrun --compile program.ms [out.msb]
+                let src_path = match args.get(i + 1) {
+                    Some(p) => p.clone(),
+                    None => {
+                        eprintln!("usage: msrun --compile program.ms [out.msb]");
+                        return ExitCode::from(2);
+                    }
+                };
+                let out_path = match args.get(i + 2) {
+                    Some(p) if !p.starts_with('-') => Some(p.clone()),
+                    _ => None,
+                };
+                let explicit_out = out_path.is_some();
+                compile_out = Some(match out_path {
+                    Some(p) => p,
+                    None => {
+                        let mut pb = std::path::PathBuf::from(&src_path);
+                        pb.set_extension("msb");
+                        pb.to_string_lossy().to_string()
+                    }
+                });
+                i += if explicit_out { 2 } else { 1 };
+                positional.push(src_path);
+            }
             "--help" | "-h" => {
-                println!("usage: msrun program.ms [--gui]");
+                println!("usage: msrun program.ms [--gui] [--vm]");
+                println!("       msrun --compile program.ms [out.msb]");
+                println!("       msrun program.msb [--gui]   (runs compiled bytecode)");
                 println!("debug log: msrun-debug.log next to this exe (and %TEMP%\\msrun.log)");
                 return ExitCode::from(0);
             }
@@ -138,6 +168,93 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    // Compile mode: parse + compile to bytecode and write a .msb file.
+    if let Some(out_path) = compile_out {
+        let src = match std::fs::read_to_string(&path) {
+            Ok(s) => s,
+            Err(e) => {
+                let msg = format!("msrun: cannot read {}: {}", path, e);
+                eprintln!("{}", msg);
+                return ExitCode::from(2);
+            }
+        };
+        match ms_core::vm::compile_source(&src) {
+            Ok(bytes) => {
+                if let Err(e) = std::fs::write(&out_path, &bytes) {
+                    eprintln!("msrun: cannot write {}: {}", out_path, e);
+                    return ExitCode::from(2);
+                }
+                println!("compiled {} -> {} ({} bytes)", path, out_path, bytes.len());
+                return ExitCode::from(0);
+            }
+            Err(e) => {
+                eprintln!("compile error: {}", e);
+                return ExitCode::from(1);
+            }
+        }
+    }
+
+    // Bytecode files (.msb or MSBC magic) run directly on the VM.
+    let is_msb = path.ends_with(".msb");
+    if is_msb {
+        let bytes = match std::fs::read(&path) {
+            Ok(b) => b,
+            Err(e) => {
+                let msg = format!("msrun: cannot read {}: {}", path, e);
+                eprintln!("{}", msg);
+                log_line(&msg);
+                flush_out();
+                return ExitCode::from(2);
+            }
+        };
+        dbg(&format!("read bytecode {}: {} bytes", path, bytes.len()));
+        let prog = match ms_core::bc::BcProgram::from_bytes(&bytes) {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!("msrun: {}: {}", path, e);
+                return ExitCode::from(2);
+            }
+        };
+        dbg("bytecode loaded");
+        let result = if gui {
+            run_bytecode_program(prog, &path, &positional[1..], true)
+        } else {
+            let extra2 = positional[1..].to_vec();
+            let path2 = path.clone();
+            let handle = std::thread::Builder::new()
+                .stack_size(256 * 1024 * 1024)
+                .spawn(move || match ms_core::bc::BcProgram::from_bytes(&bytes) {
+                    Ok(p) => run_bytecode_program(p, &path2, &extra2, false),
+                    Err(e) => Err(ms_core::error::MsErr::new("E_INTERNAL", e)),
+                });
+            match handle {
+                Ok(h) => match h.join() {
+                    Ok(r) => r,
+                    Err(_) => {
+                        log_line("worker thread panicked");
+                        Err(ms_core::error::MsErr::new(
+                            "E_RECURSION",
+                            "maximum recursion depth exceeded",
+                        ))
+                    }
+                },
+                Err(_) => run_bytecode_program(prog, &path, &positional[1..], false),
+            }
+        };
+        return match result {
+            Ok(()) => {
+                dbg("run completed ok");
+                flush_out();
+                ExitCode::from(0)
+            }
+            Err(e) => {
+                print_err(&path, &e, "");
+                log_line(&format!("run failed: {} {}", e.code, e.msg));
+                flush_out();
+                ExitCode::from(1)
+            }
+        };
+    }
     let src = match std::fs::read_to_string(&path) {
         Ok(s) => {
             dbg(&format!("read {}: {} bytes", path, s.len()));
@@ -161,14 +278,14 @@ fn main() -> ExitCode {
     // recursion hits the interpreter's MAX_DEPTH limit (a clean E_RECURSION
     // error) instead of overflowing the native stack.
     let result = if gui {
-        run_program(&src, &path, &positional[1..], gui)
+        run_program(&src, &path, &positional[1..], gui, vm)
     } else {
         let src2 = src.clone();
         let path2 = path.clone();
         let extra2 = positional[1..].to_vec();
         let handle = std::thread::Builder::new()
             .stack_size(256 * 1024 * 1024)
-            .spawn(move || run_program(&src2, &path2, &extra2, false));
+            .spawn(move || run_program(&src2, &path2, &extra2, false, vm));
         match handle {
             Ok(h) => match h.join() {
                 Ok(r) => r,
@@ -180,7 +297,7 @@ fn main() -> ExitCode {
                     ))
                 }
             },
-            Err(_) => run_program(&src, &path, &positional[1..], gui),
+            Err(_) => run_program(&src, &path, &positional[1..], gui, vm),
         }
     };
 
@@ -199,7 +316,7 @@ fn main() -> ExitCode {
     }
 }
 
-fn run_program(src: &str, script: &str, extra: &[String], gui: bool) -> Result<(), ms_core::error::MsErr> {
+fn run_program(src: &str, script: &str, extra: &[String], gui: bool, vm: bool) -> Result<(), ms_core::error::MsErr> {
     let interp: Rc<std::cell::RefCell<Interp>> = Interp::new();
     let exe = std::env::current_exe()
         .map(|p| p.to_string_lossy().to_string())
@@ -211,7 +328,33 @@ fn run_program(src: &str, script: &str, extra: &[String], gui: bool) -> Result<(
     } else {
         ms_gui::install_bridge(&mut interp.borrow_mut(), argv);
     }
-    let r = interp.borrow_mut().run(src);
+    let r = if vm {
+        ms_core::vm::run_vm(&mut interp.borrow_mut(), src)
+    } else {
+        interp.borrow_mut().run(src)
+    };
+    drop(interp);
+    r
+}
+
+fn run_bytecode_program(
+    prog: ms_core::bc::BcProgram,
+    script: &str,
+    extra: &[String],
+    gui: bool,
+) -> Result<(), ms_core::error::MsErr> {
+    let interp: Rc<std::cell::RefCell<Interp>> = Interp::new();
+    let exe = std::env::current_exe()
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let mut argv = vec![exe, script.to_string()];
+    argv.extend_from_slice(extra);
+    if gui {
+        ms_gui::install(&mut interp.borrow_mut(), argv);
+    } else {
+        ms_gui::install_bridge(&mut interp.borrow_mut(), argv);
+    }
+    let r = ms_core::vm::run_bytecode(&mut interp.borrow_mut(), prog);
     drop(interp);
     r
 }

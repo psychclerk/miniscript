@@ -16,7 +16,7 @@ use std::rc::Rc;
 
 const MAX_DEPTH: u32 = 10000;
 
-fn name_anonymous_func(v: &Value, name: &str) {
+pub(crate) fn name_anonymous_func(v: &Value, name: &str) {
     if let Value::Func(f) = v {
         if f.name.borrow().is_empty() {
             *f.name.borrow_mut() = name.to_string();
@@ -62,7 +62,7 @@ pub struct Interp {
     pub source_lines: Vec<String>,
     /// Names of functions currently executing (Python-parity call stack).
     pub call_stack: Vec<String>,
-    depth: u32,
+    pub(crate) depth: u32,
     /// Optional self-reference so host code (ms-gui) can call back into the
     /// interpreter from inside an intrinsic (e.g. app.run()).
     pub self_rc: Option<Rc<RefCell<Interp>>>,
@@ -146,7 +146,7 @@ impl Interp {
         r
     }
 
-    fn call_value_inner(&mut self, f: &Value, args: Vec<Value>, selfv: Value) -> Res {
+    pub(crate) fn call_value_inner(&mut self, f: &Value, args: Vec<Value>, selfv: Value) -> Res {
         match f {
             Value::Intrinsic(i) => (i.f)(self, Value::Null, args),
             Value::Func(c) => self.call_closure(c, args, selfv),
@@ -171,6 +171,10 @@ impl Interp {
     fn call_closure(&mut self, c: &Closure, args: Vec<Value>, selfv: Value) -> Res {
         if self.depth > MAX_DEPTH {
             return err(MsErr::recursion());
+        }
+        if let Some((prog, idx)) = &c.bc {
+            let prog = prog.clone();
+            return crate::vm::call_bc_closure(self, c, prog, *idx, args, selfv);
         }
         if args.len() > c.params.len() {
             let cname = c.name.borrow().clone();
@@ -409,7 +413,7 @@ impl Interp {
         }
     }
 
-    fn unpack_item(&mut self, item: &Value, n: usize) -> Result<Vec<Value>, Signal> {
+    pub(crate) fn unpack_item(&mut self, item: &Value, n: usize) -> Result<Vec<Value>, Signal> {
         let mut vals = if n <= 1 {
             vec![item.clone()]
         } else {
@@ -439,7 +443,7 @@ impl Interp {
         Ok(vals)
     }
 
-    fn iter_items_multi(&mut self, it: &Value, n: usize) -> Result<Vec<Vec<Value>>, Signal> {
+    pub(crate) fn iter_items_multi(&mut self, it: &Value, n: usize) -> Result<Vec<Vec<Value>>, Signal> {
         match it {
             Value::Map(m) => Ok(m
                 .borrow()
@@ -478,7 +482,7 @@ impl Interp {
         }
     }
 
-    fn iter_items(&mut self, it: &Value) -> Result<Vec<Value>, Signal> {
+    pub(crate) fn iter_items(&mut self, it: &Value) -> Result<Vec<Value>, Signal> {
         match it {
             Value::List(l) => Ok(l.borrow().clone()),
             Value::Str(s) => Ok(s.chars().map(|c| Value::str(c.to_string())).collect()),
@@ -539,6 +543,7 @@ impl Interp {
                     body: body.clone(),
                     env: frame.env.clone(),
                     outer_fn,
+                    bc: None,
                 })))
             }
             Expr::Index { obj, idx, .. } => {
@@ -710,7 +715,7 @@ impl Interp {
         Some(frame.env.clone())
     }
 
-    fn lookup(&mut self, name: &str, frame: &Frame) -> Res {
+    pub(crate) fn lookup(&mut self, name: &str, frame: &Frame) -> Res {
         match name {
             "globals" => Ok(Value::Foreign(Rc::new(GlobalsNs))),
             "locals" => Ok(Value::Foreign(Rc::new(LocalsNs(frame.env.clone())))),
@@ -1337,7 +1342,7 @@ impl HostObj for LocalsNs {
     }
 }
 
-pub struct OuterNs(pub Rc<Env>);
+pub(crate) struct OuterNs(pub Rc<Env>);
 
 impl HostObj for OuterNs {
     fn type_name(&self) -> &'static str {

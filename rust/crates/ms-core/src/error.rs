@@ -4,7 +4,7 @@ use std::fmt;
 use std::rc::Rc;
 
 /// Runtime error with a MiniScript error code (E_LEXER, E_TYPE, ...).
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct MsErr {
     pub code: String,
     pub msg: String,
@@ -74,6 +74,9 @@ pub struct Closure {
     pub env: Rc<Env>,
     /// Captured env of the enclosing *function* (for `outer`), if any.
     pub outer_fn: Option<Rc<Env>>,
+    /// Bytecode back-reference for VM-compiled closures:
+    /// (program, proto index). None for tree-walked closures.
+    pub bc: Option<(Rc<crate::bc::BcProgram>, usize)>,
 }
 
 /// Host-callable builtin. `selfstyle` intrinsics receive the object they
