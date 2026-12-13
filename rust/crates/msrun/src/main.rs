@@ -31,23 +31,39 @@ fn print_err(path: &str, e: &ms_core::error::MsErr, src: &str) {
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut gui = false;
-    let mut path: Option<String> = None;
-    for a in &args {
-        match a.as_str() {
+    let mut _unbuffered = false;
+    let mut positional: Vec<String> = Vec::new();
+    let mut i = 0usize;
+    while i < args.len() {
+        match args[i].as_str() {
             "--gui" => gui = true,
             "--help" | "-h" => {
                 println!("usage: msrun program.ms [--gui]");
                 return ExitCode::from(0);
             }
+            "-u" | "--unbuffered" => {
+                _unbuffered = true;
+                // Mirrors `python -u interp.py script ...`: with two or more
+                // positionals after -u, the first is an "interpreter script"
+                // (ignored by a native binary) and the next is the program.
+                let next = args.get(i + 1);
+                let after = args.get(i + 2);
+                if next.map(|a| !a.starts_with('-')).unwrap_or(false)
+                    && after.map(|a| !a.starts_with('-')).unwrap_or(false)
+                {
+                    i += 1;
+                }
+            }
             other => {
-                if path.is_none() && !other.starts_with('-') {
-                    path = Some(other.to_string());
+                if !other.starts_with('-') {
+                    positional.push(other.to_string());
                 }
             }
         }
+        i += 1;
     }
-    let path = match path {
-        Some(p) => p,
+    let path = match positional.first() {
+        Some(p) => p.clone(),
         None => {
             eprintln!("usage: msrun program.ms [--gui]");
             return ExitCode::from(2);
@@ -65,18 +81,20 @@ fn main() -> ExitCode {
     // recursion hits the interpreter's MAX_DEPTH limit (a clean E_RECURSION
     // error) instead of overflowing the native stack.
     let result = if gui {
-        run_program(&src, gui)
+        run_program(&src, &path, &positional[1..], gui)
     } else {
         let src2 = src.clone();
+        let path2 = path.clone();
+        let extra2 = positional[1..].to_vec();
         let handle = std::thread::Builder::new()
             .stack_size(256 * 1024 * 1024)
-            .spawn(move || run_program(&src2, false));
+            .spawn(move || run_program(&src2, &path2, &extra2, false));
         match handle {
             Ok(h) => h.join().unwrap_or(Err(ms_core::error::MsErr::new(
                 "E_RECURSION",
                 "maximum recursion depth exceeded",
             ))),
-            Err(_) => run_program(&src, gui),
+            Err(_) => run_program(&src, &path, &positional[1..], gui),
         }
     };
 
@@ -89,10 +107,17 @@ fn main() -> ExitCode {
     }
 }
 
-fn run_program(src: &str, gui: bool) -> Result<(), ms_core::error::MsErr> {
+fn run_program(src: &str, script: &str, extra: &[String], gui: bool) -> Result<(), ms_core::error::MsErr> {
     let interp: Rc<std::cell::RefCell<Interp>> = Interp::new();
+    let exe = std::env::current_exe()
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let mut argv = vec![exe, script.to_string()];
+    argv.extend_from_slice(extra);
     if gui {
-        ms_gui::install(&mut interp.borrow_mut());
+        ms_gui::install(&mut interp.borrow_mut(), argv);
+    } else {
+        ms_gui::install_bridge(&mut interp.borrow_mut(), argv);
     }
     let r = interp.borrow_mut().run(src);
     drop(interp);

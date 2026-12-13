@@ -1,5 +1,9 @@
 //! Native Rust GUI for MiniScript: a retained widget tree rendered by
-//! egui/eframe, exposed to scripts as the wx-style `gui` module.
+//! egui/eframe, exposed to scripts as the wx-style `gui` module, plus
+//! native stand-ins for the Python-bridge modules (`sys`, `os`,
+//! `subprocess`, `builtins`, `tempfile`).
+
+pub mod bridge;
 
 mod app;
 mod objects;
@@ -11,8 +15,16 @@ use ms_core::interp::Interp;
 use std::cell::RefCell;
 use std::rc::Rc;
 
-/// Register the native `gui` module into the interpreter's module table.
-pub fn install(interp: &mut Interp) {
+/// Register the native bridge modules (`sys`, `os`, `subprocess`,
+/// `builtins`, `tempfile`).  `argv` mirrors CPython's `sys.argv`:
+/// `[interpreter, script, extra args...]`.
+pub fn install_bridge(interp: &mut Interp, argv: Vec<String>) {
+    bridge::install(interp, argv);
+}
+
+/// Register the bridge modules and the native `gui` module.
+pub fn install(interp: &mut Interp, argv: Vec<String>) {
+    install_bridge(interp, argv);
     let st: SharedState = Rc::new(RefCell::new(state::GuiState::new()));
     let m = ms_core::value::Value::Foreign(Rc::new(objects::GuiModule { st }));
     interp.native_modules.insert("gui".to_string(), m);

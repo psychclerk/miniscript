@@ -20,6 +20,28 @@ pub struct DialogInfo {
     pub open: bool,
 }
 
+#[derive(Clone)]
+pub struct ToolDef {
+    pub label: String,
+    pub cb: Option<Value>,
+    pub enabled: bool,
+    pub tip: String,
+    pub sep: bool,
+}
+
+#[derive(Clone)]
+pub struct MenuItemDef {
+    pub label: String,
+    pub cb: Option<Value>,
+    pub sep: bool,
+}
+
+#[derive(Clone)]
+pub struct MenuDef {
+    pub title: String,
+    pub items: Vec<MenuItemDef>,
+}
+
 pub enum Kind {
     Panel {
         sizer: Option<usize>,
@@ -51,10 +73,27 @@ pub enum Kind {
     TextField {
         text: String,
         password: bool,
+        hint: String,
         on_change: Option<Value>,
+        on_enter: Option<Value>,
     },
     MultiText {
         text: String,
+        read_only: bool,
+        line_nums: bool,
+        tab_width: i64,
+        syntax: String,
+        hint: String,
+        on_change: Option<Value>,
+        binds: Vec<(String, Value)>,
+        sel_start: i64,
+        sel_end: i64,
+        pending_range: Option<(i64, i64)>,
+        pending_scroll: bool,
+        pending_focus: bool,
+    },
+    ToolBar {
+        tools: Vec<ToolDef>,
     },
     CheckBox {
         text: String,
@@ -104,6 +143,7 @@ pub enum Kind {
         sash: f32,
         first: Option<usize>,
         second: Option<usize>,
+        pending_sash: Option<f64>,
     },
 }
 
@@ -125,6 +165,10 @@ pub struct GuiState {
     pub size: (f32, f32),
     pub root: Option<usize>,
     pub dialogs: Vec<usize>,
+    pub toolbar: Option<usize>,
+    pub menu_bar: Option<Rc<RefCell<Vec<MenuDef>>>>,
+    pub status: Vec<String>,
+    pub status_fields: usize,
 }
 
 impl GuiState {
@@ -139,6 +183,10 @@ impl GuiState {
             size: (900.0, 650.0),
             root: None,
             dialogs: Vec::new(),
+            toolbar: None,
+            menu_bar: None,
+            status: Vec::new(),
+            status_fields: 0,
         }
     }
 

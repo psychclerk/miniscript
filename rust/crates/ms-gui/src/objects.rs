@@ -6,6 +6,7 @@ use ms_core::error::{HostObj, Intrinsic, MsErr, Res, Signal};
 use ms_core::interp::Interp;
 use ms_core::value::*;
 use std::any::Any;
+use std::cell::RefCell;
 use std::rc::Rc;
 
 fn err<T>(e: MsErr) -> Result<T, Signal> {
@@ -177,17 +178,43 @@ impl GuiMethod {
                 let id = st_call(&st, |s| s.add_widget(Kind::Toggle { text, on: false }));
                 Ok(wrap_widget(st, id))
             }
-            "textField" | "passwordField" => {
+            "textField" | "passwordField" | "searchCtrl" => {
                 let default = args.get(1).map(|v| GuiState::label_of(v)).unwrap_or_default();
                 let password = name == "passwordField";
                 let id = st_call(&st, |s| {
-                    s.add_widget(Kind::TextField { text: default, password, on_change: None })
+                    s.add_widget(Kind::TextField {
+                        text: default,
+                        password,
+                        hint: String::new(),
+                        on_change: None,
+                        on_enter: None,
+                    })
                 });
                 Ok(wrap_widget(st, id))
             }
-            "multilineText" => {
+            "multilineText" | "scintillaEditor" => {
                 let default = args.get(1).map(|v| GuiState::label_of(v)).unwrap_or_default();
-                let id = st_call(&st, |s| s.add_widget(Kind::MultiText { text: default }));
+                let syntax = match args.get(2) {
+                    None | Some(Value::Null) => "text".to_string(),
+                    Some(v) => v.display(),
+                };
+                let id = st_call(&st, |s| {
+                    s.add_widget(Kind::MultiText {
+                        text: default,
+                        read_only: false,
+                        line_nums: false,
+                        tab_width: 4,
+                        syntax,
+                        hint: String::new(),
+                        on_change: None,
+                        binds: vec![],
+                        sel_start: 0,
+                        sel_end: 0,
+                        pending_range: None,
+                        pending_scroll: false,
+                        pending_focus: false,
+                    })
+                });
                 Ok(wrap_widget(st, id))
             }
             "checkBox" | "radioButton" => {
@@ -248,15 +275,40 @@ impl GuiMethod {
                 let id = st_call(&st, |s| s.add_widget(Kind::Choice { items, sel: 0, on_select: None }));
                 Ok(wrap_widget(st, id))
             }
-            "tabs" => {
+            "tabs" | "notebook" => {
                 let id = st_call(&st, |s| {
                     s.add_widget(Kind::Tabs { titles: vec![], pages: vec![], cur: 0, on_change: None })
                 });
                 Ok(wrap_widget(st, id))
             }
+            "toolBar" => {
+                let id = st_call(&st, |s| {
+                    let id = s.add_widget(Kind::ToolBar { tools: vec![] });
+                    s.toolbar = Some(id);
+                    id
+                });
+                Ok(wrap_widget(st, id))
+            }
+            "menuBar" => Ok(Value::Foreign(Rc::new(MenuBarObj {
+                menus: Rc::new(RefCell::new(vec![])),
+            }))),
+            "statusBar" => {
+                let fields = int_arg(&args, 1, 1).max(1) as usize;
+                st_call(&st, |s| {
+                    s.status_fields = fields;
+                    s.status = vec![String::new(); fields];
+                });
+                Ok(Value::Foreign(Rc::new(StatusBarObj { st: st.clone(), fields })))
+            }
             "splitter" => {
                 let id = st_call(&st, |s| {
-                    s.add_widget(Kind::Splitter { vertical: false, sash: 0.5, first: None, second: None })
+                    s.add_widget(Kind::Splitter {
+                        vertical: false,
+                        sash: 0.5,
+                        first: None,
+                        second: None,
+                        pending_sash: None,
+                    })
                 });
                 Ok(wrap_widget(st, id))
             }
@@ -314,6 +366,15 @@ impl GuiMethod {
                 });
                 Ok(Value::Null)
             }
+            "fileOpen" | "fileSave" => {
+                let dir = args.first().map(|v| v.display()).unwrap_or_default();
+                let wildcard = args.get(1).map(|v| v.display()).unwrap_or_default();
+                let picked = native_file_dialog(&dir, &wildcard, name == "fileSave");
+                Ok(match picked {
+                    Some(p) => Value::str(p),
+                    None => Value::str(""),
+                })
+            }
             "confirmBox" | "inputBox" => Ok(Value::Null),
             _ => err(MsErr::key(format!("gui has no function '{}'", name))),
         }
@@ -342,9 +403,14 @@ impl GuiMethod {
                 st.borrow_mut().queue_call(f, vec![]);
                 Ok(Value::Null)
             }
-            "setIdle" => {
+            "setIdle" | "onIdle" => {
                 let f = args.first().cloned().unwrap_or(Value::Null);
                 st.borrow_mut().idle = if matches!(f, Value::Null) { None } else { Some(f) };
+                Ok(Value::Null)
+            }
+            "callAfter" => {
+                let f = args.first().cloned().unwrap_or(Value::Null);
+                st.borrow_mut().queue_call(f, vec![]);
                 Ok(Value::Null)
             }
             _ => err(MsErr::key(format!("app has no method '{}'", name))),
@@ -405,7 +471,7 @@ impl HostObj for AppObj {
     }
 
     fn call(&self, _interp: &mut Interp, _args: Vec<Value>) -> Res {
-        err(MsErr::ty("app object is not callable"))
+        Ok(Value::Foreign(Rc::new(AppObj { st: self.st.clone() })))
     }
 
     fn display(&self) -> String {
@@ -466,7 +532,7 @@ fn get_text(k: &Kind) -> String {
         | Kind::Button { text, .. }
         | Kind::Toggle { text, .. }
         | Kind::TextField { text, .. }
-        | Kind::MultiText { text }
+        | Kind::MultiText { text, .. }
         | Kind::CheckBox { text, .. }
         | Kind::Radio { text, .. } => text.clone(),
         _ => String::new(),
@@ -479,7 +545,7 @@ fn set_text(k: &mut Kind, t: &str) {
         | Kind::Button { text, .. }
         | Kind::Toggle { text, .. }
         | Kind::TextField { text, .. }
-        | Kind::MultiText { text }
+        | Kind::MultiText { text, .. }
         | Kind::CheckBox { text, .. }
         | Kind::Radio { text, .. } => *text = t.to_string(),
         _ => {}
@@ -493,7 +559,7 @@ impl WidgetMethod {
         let id = self.id;
         match name {
             "getValue" => st_call(&st, |s| match s.get(id) {
-                Some(Kind::TextField { text, .. }) | Some(Kind::MultiText { text }) => {
+                Some(Kind::TextField { text, .. }) | Some(Kind::MultiText { text, .. }) => {
                     Ok(Value::str(text.clone()))
                 }
                 Some(Kind::CheckBox { checked, .. })
@@ -540,8 +606,9 @@ impl WidgetMethod {
                 Some(k) => Ok(Value::str(get_text(k))),
                 None => err(MsErr::null("stale widget reference")),
             }),
-            "onClick" | "onChange" | "onSelect" | "onActivate" => {
+            "onClick" | "onChange" | "onChanged" | "onSelect" | "onActivate" => {
                 let f = args.first().cloned().unwrap_or(Value::Null);
+                let change = name == "onChange" || name == "onChanged";
                 st_call(&st, |s| {
                     if let Some(k) = s.get_mut(id) {
                         match k {
@@ -550,10 +617,11 @@ impl WidgetMethod {
                             | Kind::CheckBox { on_change, .. }
                             | Kind::Slider { on_change, .. }
                             | Kind::Tabs { on_change, .. }
-                                if name == "onChange" =>
+                                if change =>
                             {
                                 *on_change = Some(f)
                             }
+                            Kind::MultiText { on_change, .. } if change => *on_change = Some(f),
                             Kind::ListBox { on_select, on_activate, .. }
                             | Kind::ListCtrl { on_select, on_activate, .. } => {
                                 if name == "onSelect" {
@@ -569,7 +637,7 @@ impl WidgetMethod {
                     Ok(Value::Null)
                 })
             }
-            "setSizer" => {
+            "setSizer" | "setPanel" => {
                 let sz = args.first().cloned().unwrap_or(Value::Null);
                 let szid = obj_of(&sz);
                 st_call(&st, |s| match s.get_mut(id) {
@@ -756,6 +824,30 @@ impl WidgetMethod {
                     _ => err(MsErr::ty("addPage requires a tabs widget")),
                 })
             }
+            "splitHorizontally" | "splitVertically" => {
+                let a = args.first().cloned().unwrap_or(Value::Null);
+                let b = args.get(1).cloned().unwrap_or(Value::Null);
+                let aid = obj_of(&a);
+                let bid = obj_of(&b);
+                let px = if args.len() > 2 {
+                    Some(num_arg(&args, 2, 0.0))
+                } else {
+                    None
+                };
+                st_call(&st, |s| match s.get_mut(id) {
+                    Some(Kind::Splitter { vertical, first, second, pending_sash, .. }) => {
+                        // wx semantics: splitHorizontally puts a horizontal
+                        // bar between a top and a bottom pane (vertical
+                        // stack); splitVertically puts panes side by side.
+                        *vertical = name == "splitHorizontally";
+                        *first = aid;
+                        *second = bid;
+                        *pending_sash = px;
+                        Ok(Value::Null)
+                    }
+                    _ => err(MsErr::ty("splitHorizontally/splitVertically requires a splitter")),
+                })
+            }
             "setFirst" | "setSecond" => {
                 let w = args.first().cloned().unwrap_or(Value::Null);
                 let wid = obj_of(&w);
@@ -772,10 +864,10 @@ impl WidgetMethod {
                 })
             }
             "setSash" | "setSashPosition" => {
-                let v = num_arg(&args, 0, 500.0) as f32;
+                let v = num_arg(&args, 0, 500.0);
                 st_call(&st, |s| match s.get_mut(id) {
-                    Some(Kind::Splitter { sash, .. }) => {
-                        *sash = (v / 1000.0).clamp(0.05, 0.95);
+                    Some(Kind::Splitter { pending_sash, .. }) => {
+                        *pending_sash = Some(v);
                         Ok(Value::Null)
                     }
                     _ => Ok(Value::Null),
@@ -814,6 +906,304 @@ impl WidgetMethod {
             }
             "setFocus" | "enable" | "disable" | "refresh" | "setMinSize" | "fit" | "layout"
             | "setFont" | "setTooltip" => Ok(Value::Null),
+            "setDescriptiveText" => {
+                let t = args.first().map(|v| GuiState::label_of(v)).unwrap_or_default();
+                st_call(&st, |s| match s.get_mut(id) {
+                    Some(Kind::TextField { hint, .. }) | Some(Kind::MultiText { hint, .. }) => {
+                        *hint = t;
+                        Ok(Value::Null)
+                    }
+                    _ => Ok(Value::Null),
+                })
+            }
+            "onEnter" => {
+                let f = args.first().cloned().unwrap_or(Value::Null);
+                st_call(&st, |s| match s.get_mut(id) {
+                    Some(Kind::TextField { on_enter, .. }) => {
+                        *on_enter = if matches!(f, Value::Null) { None } else { Some(f) };
+                        Ok(Value::Null)
+                    }
+                    _ => err(MsErr::ty("onEnter requires a textField")),
+                })
+            }
+            "gotoLine" => {
+                let target = int_arg(&args, 0, 0).max(0);
+                st_call(&st, |s| match s.get_mut(id) {
+                    Some(Kind::MultiText { text, pending_range, pending_scroll, pending_focus, .. }) => {
+                        let mut idx = 0usize;
+                        let mut ln = 0i64;
+                        for c in text.chars() {
+                            if ln >= target {
+                                break;
+                            }
+                            if c == '\n' {
+                                ln += 1;
+                            }
+                            idx += 1;
+                        }
+                        let idx = idx as i64;
+                        *pending_range = Some((idx, idx));
+                        *pending_scroll = true;
+                        *pending_focus = true;
+                        Ok(Value::Null)
+                    }
+                    _ => Ok(Value::Null),
+                })
+            }
+            "getLineCount" => st_call(&st, |s| match s.get(id) {
+                Some(Kind::MultiText { text, .. }) => {
+                    Ok(Value::num(text.split('\n').count() as f64))
+                }
+                _ => Ok(Value::num(0.0)),
+            }),
+            "appendText" => {
+                let t = args.first().map(|v| GuiState::label_of(v)).unwrap_or_default();
+                st_call(&st, |s| match s.get_mut(id) {
+                    Some(Kind::MultiText { text, .. }) => {
+                        text.push_str(&t);
+                        Ok(Value::Null)
+                    }
+                    _ => err(MsErr::ty("appendText requires a text editor")),
+                })
+            }
+            "clearAll" => st_call(&st, |s| match s.get_mut(id) {
+                Some(Kind::MultiText { text, sel_start, sel_end, .. }) => {
+                    text.clear();
+                    *sel_start = 0;
+                    *sel_end = 0;
+                    Ok(Value::Null)
+                }
+                _ => Ok(Value::Null),
+            }),
+            "setReadOnly" => {
+                let f = matches!(args.first(), Some(v) if v.truth());
+                st_call(&st, |s| match s.get_mut(id) {
+                    Some(Kind::MultiText { read_only, .. }) => {
+                        *read_only = f;
+                        Ok(Value::Null)
+                    }
+                    _ => Ok(Value::Null),
+                })
+            }
+            "getReadOnly" => st_call(&st, |s| match s.get(id) {
+                Some(Kind::MultiText { read_only, .. }) => {
+                    Ok(Value::num(*read_only as i64 as f64))
+                }
+                _ => Ok(Value::num(0.0)),
+            }),
+            "setLineNumbers" => {
+                let f = matches!(args.first(), Some(v) if v.truth());
+                st_call(&st, |s| match s.get_mut(id) {
+                    Some(Kind::MultiText { line_nums, .. }) => {
+                        *line_nums = f;
+                        Ok(Value::Null)
+                    }
+                    _ => Ok(Value::Null),
+                })
+            }
+            "setTabWidth" => {
+                let n = int_arg(&args, 0, 4);
+                st_call(&st, |s| match s.get_mut(id) {
+                    Some(Kind::MultiText { tab_width, .. }) => {
+                        *tab_width = n;
+                        Ok(Value::Null)
+                    }
+                    _ => Ok(Value::Null),
+                })
+            }
+            "getInsertionPoint" => st_call(&st, |s| match s.get(id) {
+                Some(Kind::MultiText { sel_start, sel_end, .. }) => {
+                    Ok(Value::num((*sel_start).max(*sel_end) as f64))
+                }
+                _ => Ok(Value::num(0.0)),
+            }),
+            "setInsertionPoint" => {
+                let pos = int_arg(&args, 0, 0).max(0);
+                st_call(&st, |s| match s.get_mut(id) {
+                    Some(Kind::MultiText { pending_range, pending_focus, .. }) => {
+                        *pending_range = Some((pos, pos));
+                        *pending_focus = true;
+                        Ok(Value::Null)
+                    }
+                    _ => Ok(Value::Null),
+                })
+            }
+            "getRange" => {
+                let a = int_arg(&args, 0, 0);
+                let b = int_arg(&args, 1, 0);
+                st_call(&st, |s| match s.get(id) {
+                    Some(Kind::MultiText { text, .. }) => {
+                        let chars: Vec<char> = text.chars().collect();
+                        let start = (a.max(0) as usize).min(chars.len());
+                        let end = (b.max(0) as usize).min(chars.len());
+                        let sub: String = if end > start {
+                            chars[start..end].iter().collect()
+                        } else {
+                            String::new()
+                        };
+                        Ok(Value::str(sub))
+                    }
+                    _ => Ok(Value::str("")),
+                })
+            }
+            "getSelectionRange" => st_call(&st, |s| match s.get(id) {
+                Some(Kind::MultiText { sel_start, sel_end, .. }) => {
+                    let mut m = MapT::new();
+                    m.insert(Value::str("start"), Value::num(*sel_start as f64));
+                    m.insert(Value::str("end"), Value::num(*sel_end as f64));
+                    Ok(Value::map(m))
+                }
+                _ => err(MsErr::ty("getSelectionRange requires a text editor")),
+            }),
+            "setSelectionRange" => {
+                let a = int_arg(&args, 0, 0).max(0);
+                let b = int_arg(&args, 1, 0).max(0);
+                st_call(&st, |s| match s.get_mut(id) {
+                    Some(Kind::MultiText { pending_range, pending_focus, .. }) => {
+                        *pending_range = Some((a, b));
+                        *pending_focus = true;
+                        Ok(Value::Null)
+                    }
+                    _ => Ok(Value::Null),
+                })
+            }
+            "selectAll" => st_call(&st, |s| match s.get_mut(id) {
+                Some(Kind::MultiText { text, pending_range, pending_focus, .. }) => {
+                    let n = text.chars().count() as i64;
+                    *pending_range = Some((0, n));
+                    *pending_focus = true;
+                    Ok(Value::Null)
+                }
+                _ => Ok(Value::Null),
+            }),
+            "bind" => {
+                let ev = args.first().map(|v| v.display()).unwrap_or_default();
+                let f = args.get(1).cloned().unwrap_or(Value::Null);
+                st_call(&st, |s| match s.get_mut(id) {
+                    Some(Kind::MultiText { binds, .. }) => {
+                        binds.retain(|(n, _)| n != &ev);
+                        if !matches!(f, Value::Null) {
+                            binds.push((ev, f));
+                        }
+                        Ok(Value::Null)
+                    }
+                    _ => Ok(Value::Null),
+                })
+            }
+            "getPageCount" => st_call(&st, |s| match s.get(id) {
+                Some(Kind::Tabs { titles, .. }) => Ok(Value::num(titles.len() as f64)),
+                _ => Ok(Value::num(0.0)),
+            }),
+            "removePage" => {
+                let i = int_arg(&args, 0, -1);
+                st_call(&st, |s| match s.get_mut(id) {
+                    Some(Kind::Tabs { titles, pages, cur, .. }) => {
+                        if i >= 0 && (i as usize) < titles.len() {
+                            titles.remove(i as usize);
+                            pages.remove(i as usize);
+                            if titles.is_empty() {
+                                *cur = 0;
+                            } else if *cur >= titles.len() {
+                                *cur = titles.len() - 1;
+                            }
+                        }
+                        Ok(Value::Null)
+                    }
+                    _ => err(MsErr::ty("removePage requires a tabs widget")),
+                })
+            }
+            "setPageTitle" => {
+                let i = int_arg(&args, 0, -1);
+                let t = args.get(1).map(|v| GuiState::label_of(v)).unwrap_or_default();
+                st_call(&st, |s| match s.get_mut(id) {
+                    Some(Kind::Tabs { titles, .. }) => {
+                        if i >= 0 && (i as usize) < titles.len() {
+                            titles[i as usize] = t;
+                        }
+                        Ok(Value::Null)
+                    }
+                    _ => err(MsErr::ty("setPageTitle requires a tabs widget")),
+                })
+            }
+            "addTool" => {
+                let label = args.first().map(|v| GuiState::label_of(v)).unwrap_or_default();
+                let cb = args.get(1).cloned().unwrap_or(Value::Null);
+                let tip = match args.get(3) {
+                    None | Some(Value::Null) => label.clone(),
+                    Some(v) => v.display(),
+                };
+                st_call(&st, |s| match s.get_mut(id) {
+                    Some(Kind::ToolBar { tools }) => {
+                        tools.push(ToolDef {
+                            label,
+                            cb: if matches!(cb, Value::Null) { None } else { Some(cb) },
+                            enabled: true,
+                            tip,
+                            sep: false,
+                        });
+                        Ok(Value::num((tools.len() - 1) as f64))
+                    }
+                    _ => err(MsErr::ty("addTool requires a toolBar")),
+                })
+            }
+            "enableTool" => {
+                let i = int_arg(&args, 0, -1);
+                let f = matches!(args.get(1), Some(v) if v.truth());
+                st_call(&st, |s| match s.get_mut(id) {
+                    Some(Kind::ToolBar { tools }) => {
+                        if let Some(t) = tools.get_mut(i.max(0) as usize) {
+                            t.enabled = f;
+                        }
+                        Ok(Value::Null)
+                    }
+                    _ => Ok(Value::Null),
+                })
+            }
+            "addSeparator" => st_call(&st, |s| match s.get_mut(id) {
+                Some(Kind::ToolBar { tools }) => {
+                    tools.push(ToolDef {
+                        label: String::new(),
+                        cb: None,
+                        enabled: true,
+                        tip: String::new(),
+                        sep: true,
+                    });
+                    Ok(Value::Null)
+                }
+                _ => Ok(Value::Null),
+            }),
+            "showModal" => st_call(&st, |s| {
+                if let Some(Kind::Panel { dialog: Some(d), .. }) = s.get_mut(id) {
+                    d.open = true;
+                }
+                if !s.dialogs.contains(&id) {
+                    s.dialogs.push(id);
+                }
+                Ok(Value::Null)
+            }),
+            "endModal" => st_call(&st, |s| {
+                if let Some(Kind::Panel { dialog: Some(d), .. }) = s.get_mut(id) {
+                    d.open = false;
+                }
+                Ok(Value::Null)
+            }),
+            "setMenuBar" => {
+                let mb = args.first().cloned().unwrap_or(Value::Null);
+                let menus = match &mb {
+                    Value::Foreign(h) => h
+                        .as_any()
+                        .downcast_ref::<MenuBarObj>()
+                        .map(|m| m.menus.clone()),
+                    _ => None,
+                };
+                match menus {
+                    Some(m) => {
+                        st.borrow_mut().menu_bar = Some(m);
+                        Ok(Value::Null)
+                    }
+                    None => err(MsErr::ty("setMenuBar requires a gui.menuBar")),
+                }
+            }
             "quit" | "close" => {
                 st.borrow_mut().running = false;
                 Ok(Value::Null)
@@ -847,4 +1237,219 @@ impl HostObj for WidgetMethod {
     fn display(&self) -> String {
         format!("<function {}>", self.name)
     }
+}
+
+// ------------------------------------------------------------ menu bar ----
+
+pub struct MenuBarObj {
+    pub menus: Rc<RefCell<Vec<MenuDef>>>,
+}
+
+impl HostObj for MenuBarObj {
+    fn type_name(&self) -> &'static str {
+        "menubar"
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+
+    fn get_member(&self, _interp: &mut Interp, name: &str) -> Res {
+        match name {
+            "addMenu" => Ok(crate::bridge::method("menuBar.addMenu", {
+                let menus = self.menus.clone();
+                move |_i, a| {
+                    let title = a.first().map(|v| GuiState::label_of(v)).unwrap_or_default();
+                    menus.borrow_mut().push(MenuDef { title, items: vec![] });
+                    Ok(Value::Null)
+                }
+            })),
+            "addItem" => Ok(crate::bridge::method("menuBar.addItem", {
+                let menus = self.menus.clone();
+                move |_i, a| {
+                    let menu = a.first().map(|v| v.display()).unwrap_or_default();
+                    let label = a.get(1).map(|v| GuiState::label_of(v)).unwrap_or_default();
+                    let cb = a.get(2).cloned().unwrap_or(Value::Null);
+                    let mut ms = menus.borrow_mut();
+                    if let Some(m) = ms.iter_mut().find(|m| m.title == menu) {
+                        m.items.push(MenuItemDef {
+                            label,
+                            cb: if matches!(cb, Value::Null) { None } else { Some(cb) },
+                            sep: false,
+                        });
+                    }
+                    Ok(Value::Null)
+                }
+            })),
+            "addSeparator" => Ok(crate::bridge::method("menuBar.addSeparator", {
+                let menus = self.menus.clone();
+                move |_i, a| {
+                    let menu = a.first().map(|v| v.display()).unwrap_or_default();
+                    let mut ms = menus.borrow_mut();
+                    if let Some(m) = ms.iter_mut().find(|m| m.title == menu) {
+                        m.items.push(MenuItemDef { label: String::new(), cb: None, sep: true });
+                    }
+                    Ok(Value::Null)
+                }
+            })),
+            _ => err(MsErr::key(format!("menuBar has no member '{}'", name))),
+        }
+    }
+
+    fn set_member(&self, _interp: &mut Interp, _name: &str, _v: Value) -> Result<(), Signal> {
+        err(MsErr::key("menuBar members are methods"))
+    }
+
+    fn call(&self, _interp: &mut Interp, _args: Vec<Value>) -> Res {
+        err(MsErr::ty("menuBar is not callable"))
+    }
+
+    fn display(&self) -> String {
+        "<menu bar>".to_string()
+    }
+}
+
+
+// ----------------------------------------------------------- status bar ----
+
+pub struct StatusBarObj {
+    pub st: SharedState,
+    pub fields: usize,
+}
+
+impl HostObj for StatusBarObj {
+    fn type_name(&self) -> &'static str {
+        "statusbar"
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+
+    fn get_member(&self, _interp: &mut Interp, name: &str) -> Res {
+        let st = self.st.clone();
+        let fields = self.fields;
+        match name {
+            "setText" => Ok(crate::bridge::method("statusBar.setText", move |_i, a| {
+                let s = a.first().map(|v| GuiState::label_of(v)).unwrap_or_default();
+                let f = match a.get(1) {
+                    None | Some(Value::Null) => 0i64,
+                    Some(v) => v.as_num() as i64,
+                };
+                let mut s2 = st.borrow_mut();
+                if s2.status.is_empty() {
+                    s2.status_fields = fields;
+                    s2.status = vec![String::new(); fields];
+                }
+                let idx = f.max(0) as usize;
+                while s2.status.len() <= idx {
+                    s2.status.push(String::new());
+                }
+                s2.status[idx] = s;
+                Ok(Value::Null)
+            })),
+            "getText" => Ok(crate::bridge::method("statusBar.getText", move |_i, a| {
+                let f = match a.first() {
+                    None | Some(Value::Null) => 0i64,
+                    Some(v) => v.as_num() as i64,
+                };
+                let s2 = st.borrow();
+                Ok(Value::str(
+                    s2.status.get(f.max(0) as usize).cloned().unwrap_or_default(),
+                ))
+            })),
+            _ => err(MsErr::key(format!("statusBar has no member '{}'", name))),
+        }
+    }
+
+    fn set_member(&self, _interp: &mut Interp, _name: &str, _v: Value) -> Result<(), Signal> {
+        err(MsErr::key("statusBar members are methods"))
+    }
+
+    fn call(&self, _interp: &mut Interp, _args: Vec<Value>) -> Res {
+        err(MsErr::ty("statusBar is not callable"))
+    }
+
+    fn display(&self) -> String {
+        "<status bar>".to_string()
+    }
+}
+
+// ---------------------------------------------------------- file dialogs ---
+
+fn parse_wildcard(wildcard: &str) -> Vec<(String, Vec<String>)> {
+    let mut out = Vec::new();
+    for ch in wildcard.split('|').collect::<Vec<&str>>().chunks(2) {
+        if ch.len() != 2 {
+            continue;
+        }
+        let exts: Vec<String> = ch[1]
+            .split(';')
+            .map(|e| e.trim().trim_start_matches("*.").trim().to_string())
+            .filter(|e| !e.is_empty() && e != "*")
+            .collect();
+        if !exts.is_empty() {
+            out.push((ch[0].to_string(), exts));
+        }
+    }
+    out
+}
+
+#[cfg(not(target_os = "linux"))]
+fn native_file_dialog(dir: &str, wildcard: &str, save: bool) -> Option<String> {
+    let mut dlg = rfd::FileDialog::new().set_directory(dir);
+    for (name, exts) in parse_wildcard(wildcard) {
+        let refs: Vec<&str> = exts.iter().map(|s| s.as_str()).collect();
+        dlg = dlg.add_filter(name, &refs);
+    }
+    let picked = if save { dlg.save_file() } else { dlg.pick_file() };
+    picked.map(|p| p.to_string_lossy().to_string())
+}
+
+#[cfg(target_os = "linux")]
+fn native_file_dialog(dir: &str, wildcard: &str, save: bool) -> Option<String> {
+    for zen in [true, false] {
+        let mut cmd = if zen {
+            let mut c = std::process::Command::new("zenity");
+            c.arg("--file-selection");
+            if save {
+                c.arg("--save").arg("--confirm-overwrite");
+            }
+            if !dir.is_empty() {
+                c.arg("--filename").arg(format!("{}/", dir));
+            }
+            for (name, exts) in parse_wildcard(wildcard) {
+                let pats: Vec<String> = exts.iter().map(|e| format!("*.{}", e)).collect();
+                c.arg("--file-filter")
+                    .arg(format!("{} | {}", name, pats.join(" ")));
+            }
+            c
+        } else {
+            let mut c = std::process::Command::new("kdialog");
+            if save {
+                c.arg("--getsavefilename").arg(dir);
+            } else {
+                c.arg("--getopenfilename").arg(dir);
+            }
+            let pats: Vec<String> = parse_wildcard(wildcard)
+                .into_iter()
+                .flat_map(|(_, e)| e)
+                .collect();
+            if !pats.is_empty() {
+                c.arg(format!("{} (*.{} )", wildcard, pats.join(" *.")));
+            }
+            c
+        };
+        cmd.stdin(std::process::Stdio::null());
+        if let Ok(out) = cmd.output() {
+            if out.status.success() {
+                let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                if !s.is_empty() {
+                    return Some(s);
+                }
+                return None;
+            }
+        }
+    }
+    None
 }

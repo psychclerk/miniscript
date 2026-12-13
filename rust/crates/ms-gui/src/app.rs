@@ -4,8 +4,9 @@
 use crate::state::*;
 use eframe::egui;
 use egui::{
-    CentralPanel, Color32, RichText, ScrollArea, Sense, Slider, Ui, Vec2, Window,
+    CentralPanel, Color32, Rect, RichText, ScrollArea, Sense, Slider, Ui, Vec2, Window,
 };
+use egui::text::{CCursor, CCursorRange};
 use ms_core::error::Signal;
 use ms_core::interp::Interp;
 use ms_core::value::Value;
@@ -42,6 +43,9 @@ pub fn run_app(st: SharedState, ptr: *mut Interp) {
 impl eframe::App for MsApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let st = self.st.clone();
+
+        self.render_menu_bar(ctx);
+        self.render_toolbar(ctx);
 
         if let Some(root) = st.borrow().root {
             CentralPanel::default().show(ctx, |ui| {
@@ -82,6 +86,13 @@ impl eframe::App for MsApp {
             }
         }
 
+        self.render_status_bar(ctx);
+
+        let idle = st.borrow().idle.clone();
+        if let Some(f) = idle {
+            st.borrow_mut().queue_call(f, vec![]);
+        }
+
         self.drain();
 
         if !st.borrow().running {
@@ -106,6 +117,99 @@ impl MsApp {
             }
         }
     }
+
+    fn render_menu_bar(&mut self, ctx: &egui::Context) {
+        let st = self.st.clone();
+        let menus = st.borrow().menu_bar.clone();
+        let Some(menus) = menus else { return };
+        let snapshot: Vec<MenuDef> = menus.borrow().clone();
+        if snapshot.is_empty() {
+            return;
+        }
+        egui::TopBottomPanel::top("ms_menubar").show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                for m in snapshot {
+                    ui.menu_button(&m.title, |ui| {
+                        for item in &m.items {
+                            if item.sep {
+                                ui.separator();
+                                continue;
+                            }
+                            let label = item.label.replace('\t', "    ");
+                            if ui.button(label).clicked() {
+                                ui.close_menu();
+                                if let Some(f) = &item.cb {
+                                    st.borrow_mut().queue_call(f.clone(), vec![]);
+                                }
+                            }
+                        }
+                    });
+                }
+            });
+        });
+    }
+
+    fn render_toolbar(&mut self, ctx: &egui::Context) {
+        let st = self.st.clone();
+        let tid = st.borrow().toolbar;
+        let Some(tid) = tid else { return };
+        let tools: Vec<ToolDef> = match st.borrow().get(tid) {
+            Some(Kind::ToolBar { tools }) => tools.clone(),
+            _ => vec![],
+        };
+        if tools.is_empty() {
+            return;
+        }
+        egui::TopBottomPanel::top("ms_toolbar").show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                for t in tools {
+                    if t.sep {
+                        ui.separator();
+                        continue;
+                    }
+                    let btn = egui::Button::new(t.label.clone());
+                    let mut resp = ui.add_enabled(t.enabled, btn);
+                    if !t.tip.is_empty() {
+                        resp = resp.on_hover_text(t.tip.clone());
+                    }
+                    if resp.clicked() && t.enabled {
+                        if let Some(f) = &t.cb {
+                            st.borrow_mut().queue_call(f.clone(), vec![]);
+                        }
+                    }
+                }
+            });
+        });
+    }
+
+    fn render_status_bar(&mut self, ctx: &egui::Context) {
+        let st = self.st.clone();
+        let (status, fields) = {
+            let s = st.borrow();
+            (s.status.clone(), s.status_fields)
+        };
+        if fields == 0 || status.is_empty() {
+            return;
+        }
+        egui::TopBottomPanel::bottom("ms_status").show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                for (i, f) in status.iter().enumerate() {
+                    if i > 0 {
+                        ui.separator();
+                    }
+                    ui.label(f.clone());
+                }
+            });
+        });
+    }
+}
+
+fn fire_binds(st: &SharedState, binds: &[(String, Value)], ev: &str) {
+    for (n, f) in binds {
+        if n == ev {
+            st.borrow_mut().queue_call(f.clone(), vec![]);
+        }
+    }
 }
 
 // ------------------------------------------------------------- rendering ---
@@ -125,8 +229,25 @@ enum Desc {
     StaticLine,
     Button(String),
     Toggle(String, bool),
-    TextField(String, bool),
-    MultiText(String),
+    TextField {
+        text: String,
+        password: bool,
+        hint: String,
+        on_change: Option<Value>,
+        on_enter: Option<Value>,
+    },
+    MultiText {
+        text: String,
+        read_only: bool,
+        hint: String,
+        on_change: Option<Value>,
+        binds: Vec<(String, Value)>,
+        sel_start: i64,
+        sel_end: i64,
+        pending_range: Option<(i64, i64)>,
+        pending_scroll: bool,
+        pending_focus: bool,
+    },
     CheckBox(String, bool),
     Radio(String, bool),
     Slider(f64, f64, f64),
@@ -135,7 +256,8 @@ enum Desc {
     ListCtrl(Vec<String>, Vec<Vec<String>>, Option<i64>),
     Choice(Vec<String>, usize),
     Tabs(Vec<String>, Vec<usize>, usize),
-    Splitter(bool, f32, Option<usize>, Option<usize>),
+    Splitter(bool, f32, Option<usize>, Option<usize>, Option<f64>),
+    ToolBar,
 }
 
 fn describe(k: &Kind) -> Desc {
@@ -153,8 +275,37 @@ fn describe(k: &Kind) -> Desc {
         Kind::StaticLine { .. } => Desc::StaticLine,
         Kind::Button { text, .. } => Desc::Button(text.clone()),
         Kind::Toggle { text, on } => Desc::Toggle(text.clone(), *on),
-        Kind::TextField { text, password, .. } => Desc::TextField(text.clone(), *password),
-        Kind::MultiText { text } => Desc::MultiText(text.clone()),
+        Kind::TextField { text, password, hint, on_change, on_enter } => Desc::TextField {
+            text: text.clone(),
+            password: *password,
+            hint: hint.clone(),
+            on_change: on_change.clone(),
+            on_enter: on_enter.clone(),
+        },
+        Kind::MultiText {
+            text,
+            read_only,
+            hint,
+            on_change,
+            binds,
+            sel_start,
+            sel_end,
+            pending_range,
+            pending_scroll,
+            pending_focus,
+            ..
+        } => Desc::MultiText {
+            text: text.clone(),
+            read_only: *read_only,
+            hint: hint.clone(),
+            on_change: on_change.clone(),
+            binds: binds.clone(),
+            sel_start: *sel_start,
+            sel_end: *sel_end,
+            pending_range: *pending_range,
+            pending_scroll: *pending_scroll,
+            pending_focus: *pending_focus,
+        },
         Kind::CheckBox { text, checked, .. } => Desc::CheckBox(text.clone(), *checked),
         Kind::Radio { text, checked } => Desc::Radio(text.clone(), *checked),
         Kind::Slider { min, max, val, .. } => Desc::Slider(*min, *max, *val),
@@ -163,9 +314,10 @@ fn describe(k: &Kind) -> Desc {
         Kind::ListCtrl { cols, rows, sel, .. } => Desc::ListCtrl(cols.clone(), rows.clone(), *sel),
         Kind::Choice { items, sel, .. } => Desc::Choice(items.clone(), *sel),
         Kind::Tabs { titles, pages, cur, .. } => Desc::Tabs(titles.clone(), pages.clone(), *cur),
-        Kind::Splitter { vertical, sash, first, second } => {
-            Desc::Splitter(*vertical, *sash, *first, *second)
+        Kind::Splitter { vertical, sash, first, second, pending_sash } => {
+            Desc::Splitter(*vertical, *sash, *first, *second, *pending_sash)
         }
+        Kind::ToolBar { .. } => Desc::ToolBar,
     }
 }
 
@@ -227,30 +379,123 @@ fn render_desc(ui: &mut Ui, st: &SharedState, id: usize, d: Desc) {
                 });
             }
         }
-        Desc::TextField(text, password) => {
+        Desc::TextField { text, password, hint, on_change, on_enter } => {
             let mut t = text;
-            let edit = egui::TextEdit::singleline(&mut t).password(password);
-            if ui.add(edit).changed() {
-                let f = st.borrow_mut().get(id).map(|k| match k {
-                    Kind::TextField { on_change, .. } => on_change.clone(),
-                    _ => None,
-                });
+            let edit = egui::TextEdit::singleline(&mut t)
+                .password(password)
+                .hint_text(hint);
+            let resp = ui.add(edit);
+            let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if resp.changed() || enter {
                 st.borrow_mut().get_mut(id).map(|k| match k {
                     Kind::TextField { text, .. } => *text = t.clone(),
                     _ => {}
                 });
-                if let Some(Some(f)) = f {
-                    st.borrow_mut().queue_call(f, vec![Value::str(t)]);
+            }
+            if resp.changed() {
+                if let Some(f) = on_change {
+                    st.borrow_mut().queue_call(f, vec![Value::str(t.clone())]);
+                }
+            }
+            if enter {
+                if let Some(f) = on_enter {
+                    st.borrow_mut().queue_call(f, vec![]);
                 }
             }
         }
-        Desc::MultiText(text) => {
-            let mut t = text;
-            ui.add(egui::TextEdit::multiline(&mut t));
-            st.borrow_mut().get_mut(id).map(|k| match k {
-                Kind::MultiText { text } => *text = t,
-                _ => {}
-            });
+        Desc::MultiText {
+            text,
+            read_only,
+            hint,
+            on_change,
+            binds,
+            sel_start,
+            sel_end,
+            pending_range,
+            pending_scroll,
+            pending_focus,
+        } => {
+            let mut t = text.clone();
+            let avail_w = ui.available_width();
+            ScrollArea::vertical()
+                .id_salt(("mstext_area", id))
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    let edit = egui::TextEdit::multiline(&mut t)
+                        .code_editor()
+                        .hint_text(hint)
+                        .desired_width(avail_w);
+                    let out = edit.show(ui);
+                    let resp = out.response.clone();
+                    if pending_focus {
+                        resp.request_focus();
+                    }
+                    if let Some((a, b)) = pending_range {
+                        let mut s2 = out.state.clone();
+                        s2.cursor.set_char_range(Some(CCursorRange::two(
+                            CCursor::new(a.max(0) as usize),
+                            CCursor::new(b.max(0) as usize),
+                        )));
+                        s2.store(ui.ctx(), resp.id);
+                        if pending_scroll {
+                            let crect = out.galley.pos_from_ccursor(CCursor::new(a.max(0) as usize));
+                            let abs = Rect::from_min_size(
+                                out.galley_pos + crect.min.to_vec2(),
+                                crect.size(),
+                            );
+                            ui.scroll_to_rect(abs.expand(24.0), None);
+                        }
+                    }
+                    let (ns, ne) = match &out.cursor_range {
+                        Some(r) => {
+                            let cc = CCursorRange {
+                                primary: r.primary.ccursor,
+                                secondary: r.secondary.ccursor,
+                            };
+                            let s = cc.sorted();
+                            (s[0].index as i64, s[1].index as i64)
+                        }
+                        None => (0, 0),
+                    };
+                    let changed = resp.changed();
+                    let moved = ns != sel_start || ne != sel_end;
+                    if changed {
+                        fire_binds(st, &binds, "keyUp");
+                    }
+                    if moved && !changed {
+                        fire_binds(st, &binds, "mouseUp");
+                    }
+                    if resp.double_clicked() {
+                        fire_binds(st, &binds, "doubleClick");
+                    }
+                    st.borrow_mut().get_mut(id).map(|k| match k {
+                        Kind::MultiText {
+                            text,
+                            sel_start,
+                            sel_end,
+                            pending_range,
+                            pending_scroll,
+                            pending_focus,
+                            read_only,
+                            ..
+                        } => {
+                            if !*read_only {
+                                *text = t.clone();
+                            }
+                            *sel_start = ns;
+                            *sel_end = ne;
+                            *pending_range = None;
+                            *pending_scroll = false;
+                            *pending_focus = false;
+                        }
+                        _ => {}
+                    });
+                    if changed && !read_only {
+                        if let Some(f) = on_change {
+                            st.borrow_mut().queue_call(f, vec![Value::str(t.clone())]);
+                        }
+                    }
+                });
         }
         Desc::CheckBox(text, checked) => {
             let mut c = checked;
@@ -395,9 +640,31 @@ fn render_desc(ui: &mut Ui, st: &SharedState, id: usize, d: Desc) {
                 }
             }
         }
-        Desc::Splitter(vertical, sash, first, second) => {
+        Desc::Splitter(vertical, sash_in, first, second, pending_sash) => {
             let avail = ui.available_size();
             let sep = 6.0;
+            let mut sash = sash_in;
+            {
+                let total = if vertical { avail.y - sep } else { avail.x - sep };
+                if let Some(px) = pending_sash.clone() {
+                    if total > 1.0 {
+                        sash = if px >= 0.0 {
+                            (px / total as f64) as f32
+                        } else {
+                            (((total as f64) + px) / (total as f64)) as f32
+                        }
+                        .clamp(0.05, 0.95);
+                        let new_sash = sash;
+                        st.borrow_mut().get_mut(id).map(|k| match k {
+                            Kind::Splitter { sash, pending_sash, .. } => {
+                                *sash = new_sash;
+                                *pending_sash = None;
+                            }
+                            _ => {}
+                        });
+                    }
+                }
+            }
             let (first_size, second_size) = if vertical {
                 let fh = (avail.y - sep) * sash;
                 (Vec2::new(avail.x, fh), Vec2::new(avail.x, (avail.y - sep) - fh))
@@ -432,6 +699,7 @@ fn render_desc(ui: &mut Ui, st: &SharedState, id: usize, d: Desc) {
                 });
             }
         }
+        Desc::ToolBar => {}
     }
 }
 
