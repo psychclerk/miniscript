@@ -2,17 +2,32 @@ use ms_core::interp::Interp;
 use std::process::ExitCode;
 use std::rc::Rc;
 
-/// Append a line to %TEMP%\\msrun.log.  Diagnostics survive even when the
-/// process is launched without a console or dies before printing anything.
+/// Append a line to the run debug log(s).  Primary: msrun-debug.log next to
+/// the exe (easy to find, survives console-less launches); secondary:
+/// %TEMP%\\msrun.log (writable even if the exe directory is read-only).
+/// Every stage of a run is logged, so a fully silent failure leaves an exact
+/// record of the last stage reached -- or nothing at all if main() never ran.
 fn log_line(msg: &str) {
     use std::io::Write;
-    let path = std::env::temp_dir().join("msrun.log");
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
-        let ts = std::time::SystemTime::now()
+    let stamp = {
+        let d = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs())
+            .map(|t| t.as_secs())
             .unwrap_or(0);
-        let _ = writeln!(f, "[{}] {}", ts, msg);
+        let (h, m, s) = ((d / 3600 % 24), (d / 60 % 60), (d % 60));
+        format!("{}s ({:02}:{:02}:{:02} UTC)", d, h, m, s)
+    };
+    let mut paths: Vec<std::path::PathBuf> = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            paths.push(dir.join("msrun-debug.log"));
+        }
+    }
+    paths.push(std::env::temp_dir().join("msrun.log"));
+    for path in paths {
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+            let _ = writeln!(f, "[{}] {}", stamp, msg);
+        }
     }
 }
 
@@ -64,7 +79,14 @@ fn main() -> ExitCode {
         flush_out();
         ms_gui::show_error_dialog(&msg);
     }));
-    dbg("process start");
+    dbg(&format!(
+        "process start: msrun {} ({} {}), exe={:?}, cwd={:?}",
+        env!("CARGO_PKG_VERSION"),
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+        std::env::current_exe().map(|p| p.to_string_lossy().to_string()).unwrap_or_default(),
+        std::env::current_dir().map(|p| p.to_string_lossy().to_string()).unwrap_or_default(),
+    ));
     let args: Vec<String> = std::env::args().skip(1).collect();
     dbg(&format!("args: {:?}", args));
     let mut gui = false;
@@ -76,6 +98,7 @@ fn main() -> ExitCode {
             "--gui" => gui = true,
             "--help" | "-h" => {
                 println!("usage: msrun program.ms [--gui]");
+                println!("debug log: msrun-debug.log next to this exe (and %TEMP%\\msrun.log)");
                 return ExitCode::from(0);
             }
             "--version" | "-V" => {
