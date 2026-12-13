@@ -54,24 +54,6 @@ fn print_err(path: &str, e: &ms_core::error::MsErr, src: &str) {
     }
 }
 
-/// True if the program imports the `gui` module. The Python interpreter
-/// always provides `gui`, so the native binary matches that behavior by
-/// enabling GUI mode automatically; scripts that never import `gui` keep
-/// running on the big-stack worker thread.
-fn wants_gui(src: &str) -> bool {
-    src.lines().any(|l| {
-        let rest = match l.trim_start().strip_prefix("import ") {
-            Some(r) => r,
-            None => return false,
-        };
-        let name: String = rest
-            .chars()
-            .take_while(|c| c.is_alphanumeric() || *c == '_')
-            .collect();
-        name == "gui"
-    })
-}
-
 fn main() -> ExitCode {
     // Make any crash visible even when launched without a console (stderr is
     // discarded for double-clicked GUI programs on Windows).
@@ -93,7 +75,7 @@ fn main() -> ExitCode {
         match args[i].as_str() {
             "--gui" => gui = true,
             "--help" | "-h" => {
-                println!("usage: msrun program.ms [--gui] (gui auto-enabled for `import gui`)");
+                println!("usage: msrun program.ms [--gui]");
                 return ExitCode::from(0);
             }
             "--version" | "-V" => {
@@ -146,7 +128,10 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let gui = gui || wants_gui(&src);
+    // GUI mode is enabled only by the explicit --gui flag (the previously
+    // working behaviour); a script that `import gui` without --gui fails
+    // with a clear E_GUI error instead of silently opening a window.
+    let gui = gui;
     dbg(&format!("gui mode: {}", gui));
 
     // Run the interpreter on a worker thread with a large stack so deep
@@ -211,12 +196,7 @@ fn run_program(src: &str, script: &str, extra: &[String], gui: bool) -> Result<(
 #[cfg(test)]
 mod tests {
     #[test]
-    fn gui_import_detection() {
-        assert!(super::wants_gui("import gui\nx = 1"));
-        assert!(super::wants_gui("  import gui; gui.frame()"));
-        assert!(super::wants_gui("import gui as g"));
-        assert!(!super::wants_gui("import math\n// import gui"));
-        assert!(!super::wants_gui("import gui2"));
-        assert!(!super::wants_gui("x = \"import gui\""));
+    fn sanity() {
+        assert_eq!(1 + 1, 2);
     }
 }

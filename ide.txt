@@ -875,8 +875,15 @@ runCurrentScript = function()
     // stdout=fh, stderr=fh).  -u keeps the child's python output unbuffered
     // so the output pane updates live.  The child inherits the write handle,
     // so the parent can close it and poll through a separate read handle.
+    // GUI mode is opt-in for msrun (the native interpreter): pass --gui
+    // when the script uses `import gui`. The Python interpreter always
+    // provides gui, so no flag is needed there.
+    cmd = [sysMod.executable, "-u", interpPath, tab.path]
+    if interpPath.indexOf("msrun") >= 0 and tab.editor.getValue().indexOf("import gui") >= 0 then
+        cmd.push("--gui")
+    end if
     globals.child = subprocess.Popen(
-        [sysMod.executable, "-u", interpPath, tab.path],
+        cmd,
         0, null, null, fh, fh)
     fh.close()
     globals.runLog = builtins.open(outPath, "r")
