@@ -1,0 +1,12 @@
+[package]
+name = "msrun"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+ms-core = { path = "../ms-core" }
+ms-gui = { path = "../ms-gui" }
+
+[[bin]]
+name = "msrun"
+path = "src/main.rs"

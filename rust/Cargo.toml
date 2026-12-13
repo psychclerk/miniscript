@@ -1,0 +1,10 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/ms-core",
+    "crates/ms-gui",
+    "crates/msrun",
+]
+
+[profile.release]
+opt-level = 3

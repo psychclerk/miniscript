@@ -1,0 +1,175 @@
+//! Retained widget tree + event queue backing the native `gui` module.
+
+use ms_core::value::Value;
+use std::cell::RefCell;
+use std::rc::Rc;
+
+pub const EXPAND: i64 = 1;
+pub const ALL: i64 = 2;
+pub const LEFT: i64 = 4;
+pub const RIGHT: i64 = 8;
+pub const TOP: i64 = 16;
+pub const BOTTOM: i64 = 32;
+pub const ALIGN_CENTER: i64 = 64;
+pub const ALIGN_CENTER_VERTICAL: i64 = 128;
+pub const ALIGN_CENTER_HORIZONTAL: i64 = 256;
+
+pub struct DialogInfo {
+    pub title: String,
+    pub size: (f32, f32),
+    pub open: bool,
+}
+
+pub enum Kind {
+    Panel {
+        sizer: Option<usize>,
+        dialog: Option<DialogInfo>,
+    },
+    BoxSizer {
+        vertical: bool,
+        items: Vec<SizerItem>,
+    },
+    GridSizer {
+        cols: usize,
+        items: Vec<SizerItem>,
+    },
+    Label {
+        text: String,
+    },
+    StaticLine {
+        vertical: bool,
+    },
+    Button {
+        text: String,
+        on_click: Option<Value>,
+        close_dialog: Option<usize>,
+    },
+    Toggle {
+        text: String,
+        on: bool,
+    },
+    TextField {
+        text: String,
+        password: bool,
+        on_change: Option<Value>,
+    },
+    MultiText {
+        text: String,
+    },
+    CheckBox {
+        text: String,
+        checked: bool,
+        on_change: Option<Value>,
+    },
+    Radio {
+        text: String,
+        checked: bool,
+    },
+    Slider {
+        min: f64,
+        max: f64,
+        val: f64,
+        on_change: Option<Value>,
+    },
+    Gauge {
+        max: f64,
+        val: f64,
+    },
+    ListBox {
+        items: Vec<String>,
+        sel: Option<i64>,
+        on_select: Option<Value>,
+        on_activate: Option<Value>,
+    },
+    ListCtrl {
+        cols: Vec<String>,
+        rows: Vec<Vec<String>>,
+        sel: Option<i64>,
+        on_select: Option<Value>,
+        on_activate: Option<Value>,
+    },
+    Choice {
+        items: Vec<String>,
+        sel: usize,
+        on_select: Option<Value>,
+    },
+    Tabs {
+        titles: Vec<String>,
+        pages: Vec<usize>,
+        cur: usize,
+        on_change: Option<Value>,
+    },
+    Splitter {
+        vertical: bool,
+        sash: f32,
+        first: Option<usize>,
+        second: Option<usize>,
+    },
+}
+
+#[derive(Clone)]
+pub struct SizerItem {
+    pub widget: usize,
+    pub proportion: i64,
+    pub flags: i64,
+    pub border: i64,
+}
+
+pub struct GuiState {
+    pub widgets: Vec<Option<Kind>>,
+    pub queue: Vec<(Value, Vec<Value>)>,
+    pub idle: Option<Value>,
+    pub idle_due: f64,
+    pub running: bool,
+    pub title: String,
+    pub size: (f32, f32),
+    pub root: Option<usize>,
+    pub dialogs: Vec<usize>,
+}
+
+impl GuiState {
+    pub fn new() -> Self {
+        GuiState {
+            widgets: Vec::new(),
+            queue: Vec::new(),
+            idle: None,
+            idle_due: 0.0,
+            running: false,
+            title: "MiniScript".to_string(),
+            size: (900.0, 650.0),
+            root: None,
+            dialogs: Vec::new(),
+        }
+    }
+
+    pub fn add_widget(&mut self, k: Kind) -> usize {
+        self.widgets.push(Some(k));
+        self.widgets.len() - 1
+    }
+
+    pub fn get(&self, id: usize) -> Option<&Kind> {
+        self.widgets.get(id).and_then(|w| w.as_ref())
+    }
+
+    pub fn get_mut(&mut self, id: usize) -> Option<&mut Kind> {
+        self.widgets.get_mut(id).and_then(|w| w.as_mut())
+    }
+
+    pub fn queue_call(&mut self, f: Value, args: Vec<Value>) {
+        if matches!(f, Value::Null) {
+            return;
+        }
+        self.queue.push((f, args));
+    }
+
+    pub fn label_of(id_val: &Value) -> String {
+        match id_val {
+            Value::Str(s) => s.as_ref().clone(),
+            Value::Num(n) => ms_core::format::format_number(*n),
+            Value::Null => String::new(),
+            v => v.display(),
+        }
+    }
+}
+
+pub type SharedState = Rc<RefCell<GuiState>>;

@@ -1,0 +1,485 @@
+//! eframe host: renders the retained widget tree and drains the event queue
+//! back into the interpreter.
+
+use crate::state::*;
+use eframe::egui;
+use egui::{
+    CentralPanel, Color32, RichText, ScrollArea, Sense, Slider, Ui, Vec2, Window,
+};
+use ms_core::error::Signal;
+use ms_core::interp::Interp;
+use ms_core::value::Value;
+
+#[derive(Clone, Copy)]
+struct SendPtr(*mut Interp);
+unsafe impl Send for SendPtr {}
+
+pub struct MsApp {
+    st: SharedState,
+    ptr: SendPtr,
+}
+
+pub fn run_app(st: SharedState, ptr: *mut Interp) {
+    st.borrow_mut().running = true;
+    let (title, size) = {
+        let s = st.borrow();
+        (s.title.clone(), s.size)
+    };
+    let vp = egui::ViewportBuilder::default()
+        .with_title(title)
+        .with_inner_size(Vec2::new(size.0, size.1));
+    let opts = eframe::NativeOptions {
+        viewport: vp,
+        ..Default::default()
+    };
+    let _ = eframe::run_native(
+        "MiniScript",
+        opts,
+        Box::new(move |_cc| Ok(Box::new(MsApp { st, ptr: SendPtr(ptr) }))),
+    );
+}
+
+impl eframe::App for MsApp {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        let st = self.st.clone();
+
+        if let Some(root) = st.borrow().root {
+            CentralPanel::default().show(ctx, |ui| {
+                render_inner(ui, &st, root);
+            });
+        }
+
+        let dialog_ids: Vec<usize> = st.borrow().dialogs.clone();
+        for id in dialog_ids {
+            let info = {
+                let mut s = st.borrow_mut();
+                match s.get_mut(id) {
+                    Some(Kind::Panel { dialog: Some(d), .. }) => {
+                        if !d.open {
+                            s.dialogs.retain(|&x| x != id);
+                            None
+                        } else {
+                            Some((d.title.clone(), d.size))
+                        }
+                    }
+                    _ => {
+                        s.dialogs.retain(|&x| x != id);
+                        None
+                    }
+                }
+            };
+            let Some((title, size)) = info else { continue };
+            let mut win_open = true;
+            Window::new(RichText::new(title).strong())
+                .open(&mut win_open)
+                .default_size(Vec2::new(size.0, size.1))
+                .resizable(true)
+                .show(ctx, |ui| {
+                    render_inner(ui, &st, id);
+                });
+            if !win_open {
+                st.borrow_mut().dialogs.retain(|&x| x != id);
+            }
+        }
+
+        self.drain();
+
+        if !st.borrow().running {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+        ctx.request_repaint_after(std::time::Duration::from_millis(33));
+    }
+}
+
+impl MsApp {
+    fn drain(&mut self) {
+        let st = self.st.clone();
+        let pending: Vec<(Value, Vec<Value>)> = st.borrow_mut().queue.drain(..).collect();
+        for (f, args) in pending {
+            let interp = unsafe { &mut *self.ptr.0 };
+            match interp.call_value(&f, args) {
+                Ok(_) => {}
+                Err(Signal::Err(e)) => {
+                    interp.write_str(&format!("gui callback error: {}\n", e));
+                }
+                Err(_) => {}
+            }
+        }
+    }
+}
+
+// ------------------------------------------------------------- rendering ---
+
+fn render_inner(ui: &mut Ui, st: &SharedState, id: usize) {
+    let desc: Option<Desc> = st.borrow_mut().get(id).map(describe);
+    if let Some(d) = desc {
+        render_desc(ui, st, id, d);
+    }
+}
+
+enum Desc {
+    Panel(Option<usize>),
+    BoxSizer { vertical: bool, items: Vec<SizerItem> },
+    GridSizer { cols: usize, items: Vec<SizerItem> },
+    Label(String),
+    StaticLine,
+    Button(String),
+    Toggle(String, bool),
+    TextField(String, bool),
+    MultiText(String),
+    CheckBox(String, bool),
+    Radio(String, bool),
+    Slider(f64, f64, f64),
+    Gauge(f64, f64),
+    ListBox(Vec<String>, Option<i64>),
+    ListCtrl(Vec<String>, Vec<Vec<String>>, Option<i64>),
+    Choice(Vec<String>, usize),
+    Tabs(Vec<String>, Vec<usize>, usize),
+    Splitter(bool, f32, Option<usize>, Option<usize>),
+}
+
+fn describe(k: &Kind) -> Desc {
+    match k {
+        Kind::Panel { sizer, .. } => Desc::Panel(*sizer),
+        Kind::BoxSizer { vertical, items } => Desc::BoxSizer {
+            vertical: *vertical,
+            items: items.iter().cloned().collect(),
+        },
+        Kind::GridSizer { cols, items } => Desc::GridSizer {
+            cols: *cols,
+            items: items.iter().cloned().collect(),
+        },
+        Kind::Label { text } => Desc::Label(text.clone()),
+        Kind::StaticLine { .. } => Desc::StaticLine,
+        Kind::Button { text, .. } => Desc::Button(text.clone()),
+        Kind::Toggle { text, on } => Desc::Toggle(text.clone(), *on),
+        Kind::TextField { text, password, .. } => Desc::TextField(text.clone(), *password),
+        Kind::MultiText { text } => Desc::MultiText(text.clone()),
+        Kind::CheckBox { text, checked, .. } => Desc::CheckBox(text.clone(), *checked),
+        Kind::Radio { text, checked } => Desc::Radio(text.clone(), *checked),
+        Kind::Slider { min, max, val, .. } => Desc::Slider(*min, *max, *val),
+        Kind::Gauge { max, val } => Desc::Gauge(*max, *val),
+        Kind::ListBox { items, sel, .. } => Desc::ListBox(items.clone(), *sel),
+        Kind::ListCtrl { cols, rows, sel, .. } => Desc::ListCtrl(cols.clone(), rows.clone(), *sel),
+        Kind::Choice { items, sel, .. } => Desc::Choice(items.clone(), *sel),
+        Kind::Tabs { titles, pages, cur, .. } => Desc::Tabs(titles.clone(), pages.clone(), *cur),
+        Kind::Splitter { vertical, sash, first, second } => {
+            Desc::Splitter(*vertical, *sash, *first, *second)
+        }
+    }
+}
+
+fn render_desc(ui: &mut Ui, st: &SharedState, id: usize, d: Desc) {
+    match d {
+        Desc::Panel(sizer) => {
+            if let Some(sz) = sizer {
+                render_inner(ui, st, sz);
+            }
+        }
+        Desc::BoxSizer { vertical, items } => render_box(ui, st, vertical, items),
+        Desc::GridSizer { cols, items } => {
+            egui::Grid::new(egui::Id::new(("msgrid", id))).show(ui, |ui| {
+                for chunk in items.chunks(cols.max(1)) {
+                    for it in chunk {
+                        render_inner(ui, st, it.widget);
+                    }
+                    ui.end_row();
+                }
+            });
+        }
+        Desc::Label(text) => {
+            ui.label(text);
+        }
+        Desc::StaticLine => {
+            ui.separator();
+        }
+        Desc::Button(text) => {
+            if ui.button(text).clicked() {
+                let hit = {
+                    let s = st.borrow_mut();
+                    let hit = s.get(id).map(|k| match k {
+                        Kind::Button { on_click, close_dialog, .. } => {
+                            (on_click.clone(), *close_dialog)
+                        }
+                        _ => (None, None),
+                    });
+                    hit
+                };
+                if let Some((f, close)) = hit {
+                    if let Some(d) = close {
+                        if let Some(Kind::Panel { dialog: Some(di), .. }) = st.borrow_mut().get_mut(d) {
+                            di.open = false;
+                        }
+                        st.borrow_mut().dialogs.retain(|&x| x != d);
+                    }
+                    if let Some(f) = f {
+                        st.borrow_mut().queue_call(f, vec![]);
+                    }
+                }
+            }
+        }
+        Desc::Toggle(text, on) => {
+            let mut v = on;
+            if ui.toggle_value(&mut v, text).changed() {
+                st.borrow_mut().get_mut(id).map(|k| match k {
+                    Kind::Toggle { on, .. } => *on = v,
+                    _ => {}
+                });
+            }
+        }
+        Desc::TextField(text, password) => {
+            let mut t = text;
+            let edit = egui::TextEdit::singleline(&mut t).password(password);
+            if ui.add(edit).changed() {
+                let f = st.borrow_mut().get(id).map(|k| match k {
+                    Kind::TextField { on_change, .. } => on_change.clone(),
+                    _ => None,
+                });
+                st.borrow_mut().get_mut(id).map(|k| match k {
+                    Kind::TextField { text, .. } => *text = t.clone(),
+                    _ => {}
+                });
+                if let Some(Some(f)) = f {
+                    st.borrow_mut().queue_call(f, vec![Value::str(t)]);
+                }
+            }
+        }
+        Desc::MultiText(text) => {
+            let mut t = text;
+            ui.add(egui::TextEdit::multiline(&mut t));
+            st.borrow_mut().get_mut(id).map(|k| match k {
+                Kind::MultiText { text } => *text = t,
+                _ => {}
+            });
+        }
+        Desc::CheckBox(text, checked) => {
+            let mut c = checked;
+            if ui.checkbox(&mut c, text).changed() {
+                let f = st.borrow_mut().get(id).map(|k| match k {
+                    Kind::CheckBox { on_change, .. } => on_change.clone(),
+                    _ => None,
+                });
+                st.borrow_mut().get_mut(id).map(|k| match k {
+                    Kind::CheckBox { checked, .. } => *checked = c,
+                    _ => {}
+                });
+                if let Some(Some(f)) = f {
+                    st.borrow_mut().queue_call(f, vec![Value::num(c as i64 as f64)]);
+                }
+            }
+        }
+        Desc::Radio(text, checked) => {
+            let c = checked;
+            if ui.radio(c, text).clicked() {
+                st.borrow_mut().get_mut(id).map(|k| match k {
+                    Kind::Radio { checked, .. } => *checked = true,
+                    _ => {}
+                });
+            }
+        }
+        Desc::Slider(min, max, val) => {
+            let mut v = val;
+            if ui.add(Slider::new(&mut v, min..=max)).changed() {
+                let f = st.borrow_mut().get(id).map(|k| match k {
+                    Kind::Slider { on_change, .. } => on_change.clone(),
+                    _ => None,
+                });
+                st.borrow_mut().get_mut(id).map(|k| match k {
+                    Kind::Slider { val, .. } => *val = v,
+                    _ => {}
+                });
+                if let Some(Some(f)) = f {
+                    st.borrow_mut().queue_call(f, vec![Value::num(v)]);
+                }
+            }
+        }
+        Desc::Gauge(max, val) => {
+            let frac = if max > 0.0 { (val / max).clamp(0.0, 1.0) as f32 } else { 0.0 };
+            ui.add(egui::ProgressBar::new(frac).show_percentage());
+        }
+        Desc::ListBox(items, sel) => {
+            ScrollArea::vertical().show(ui, |ui| {
+                for (i, it) in items.iter().enumerate() {
+                    let selected = sel == Some(i as i64);
+                    if ui.selectable_label(selected, it).clicked() {
+                        let f = st.borrow_mut().get(id).map(|k| match k {
+                            Kind::ListBox { on_select, .. } => on_select.clone(),
+                            _ => None,
+                        });
+                        st.borrow_mut().get_mut(id).map(|k| match k {
+                            Kind::ListBox { sel, .. } => *sel = Some(i as i64),
+                            _ => {}
+                        });
+                        if let Some(Some(f)) = f {
+                            st.borrow_mut().queue_call(f, vec![Value::num(i as f64)]);
+                        }
+                    }
+                }
+            });
+        }
+        Desc::ListCtrl(cols, rows, sel) => {
+            ScrollArea::both().show(ui, |ui| {
+                egui::Grid::new(egui::Id::new(("mslistctrl", id)))
+                    .striped(true)
+                    .show(ui, |ui| {
+                        for c in &cols {
+                            ui.label(RichText::new(c).strong());
+                        }
+                        ui.end_row();
+                        for (r, row) in rows.iter().enumerate() {
+                            for cell in row {
+                                let selected = sel == Some(r as i64);
+                                if ui.selectable_label(selected, cell).clicked() {
+                                    let f = st.borrow_mut().get(id).map(|k| match k {
+                                        Kind::ListCtrl { on_select, .. } => on_select.clone(),
+                                        _ => None,
+                                    });
+                                    st.borrow_mut().get_mut(id).map(|k| match k {
+                                        Kind::ListCtrl { sel, .. } => *sel = Some(r as i64),
+                                        _ => {}
+                                    });
+                                    if let Some(Some(f)) = f {
+                                        st.borrow_mut().queue_call(f, vec![Value::num(r as f64)]);
+                                    }
+                                }
+                            }
+                            ui.end_row();
+                        }
+                    });
+            });
+        }
+        Desc::Choice(items, sel) => {
+            let selected = items.get(sel).cloned().unwrap_or_default();
+            egui::ComboBox::from_id_salt(("mschoice", id))
+                .selected_text(selected)
+                .show_ui(ui, |ui| {
+                    for (i, it) in items.iter().enumerate() {
+                        if ui.selectable_label(i == sel, it).clicked() {
+                            let f = st.borrow_mut().get(id).map(|k| match k {
+                                Kind::Choice { on_select, .. } => on_select.clone(),
+                                _ => None,
+                            });
+                            st.borrow_mut().get_mut(id).map(|k| match k {
+                                Kind::Choice { sel, .. } => *sel = i,
+                                _ => {}
+                            });
+                            if let Some(Some(f)) = f {
+                                st.borrow_mut().queue_call(f, vec![Value::num(i as f64)]);
+                            }
+                        }
+                    }
+                });
+        }
+        Desc::Tabs(titles, pages, cur) => {
+            ui.horizontal(|ui| {
+                for (i, t) in titles.iter().enumerate() {
+                    if ui.selectable_label(i == cur, t).clicked() {
+                        let f = st.borrow_mut().get(id).map(|k| match k {
+                            Kind::Tabs { on_change, .. } => on_change.clone(),
+                            _ => None,
+                        });
+                        st.borrow_mut().get_mut(id).map(|k| match k {
+                            Kind::Tabs { cur, .. } => *cur = i,
+                            _ => {}
+                        });
+                        if let Some(Some(f)) = f {
+                            st.borrow_mut().queue_call(f, vec![Value::num(i as f64)]);
+                        }
+                    }
+                }
+            });
+            ui.separator();
+            if let Some(p) = pages.get(cur) {
+                if *p != usize::MAX {
+                    render_inner(ui, st, *p);
+                }
+            }
+        }
+        Desc::Splitter(vertical, sash, first, second) => {
+            let avail = ui.available_size();
+            let sep = 6.0;
+            let (first_size, second_size) = if vertical {
+                let fh = (avail.y - sep) * sash;
+                (Vec2::new(avail.x, fh), Vec2::new(avail.x, (avail.y - sep) - fh))
+            } else {
+                let fw = (avail.x - sep) * sash;
+                (Vec2::new(fw, avail.y), Vec2::new((avail.x - sep) - fw, avail.y))
+            };
+            let mut new_sash = sash;
+            if let Some(f) = first {
+                ui.allocate_ui(first_size, |ui| render_inner(ui, st, f));
+            }
+            {
+                let (rect, _resp) = ui.allocate_exact_size(
+                    if vertical { Vec2::new(avail.x, sep) } else { Vec2::new(sep, avail.y) },
+                    Sense::drag(),
+                );
+                let drag = ui.ctx().input(|i| i.pointer.delta());
+                let total = if vertical { avail.y - sep } else { avail.x - sep };
+                if total > 1.0 {
+                    let d = if vertical { drag.y } else { drag.x };
+                    new_sash = (sash + d / total).clamp(0.05, 0.95);
+                }
+                ui.painter().rect_filled(rect, 2.0, Color32::from_gray(90));
+            }
+            if let Some(s) = second {
+                ui.allocate_ui(second_size, |ui| render_inner(ui, st, s));
+            }
+            if (new_sash - sash).abs() > f32::EPSILON {
+                st.borrow_mut().get_mut(id).map(|k| match k {
+                    Kind::Splitter { sash, .. } => *sash = new_sash,
+                    _ => {}
+                });
+            }
+        }
+    }
+}
+
+fn render_box(ui: &mut Ui, st: &SharedState, vertical: bool, items: Vec<SizerItem>) {
+    let n = items.len();
+    let wrap: Box<dyn FnOnce(&mut Ui)> = if vertical {
+        Box::new(|ui: &mut Ui| {
+            for (idx, it) in items.iter().enumerate() {
+                let prop_sum: i64 = items[idx..]
+                    .iter()
+                    .filter(|x| x.flags & EXPAND != 0 && x.proportion > 0)
+                    .map(|x| x.proportion)
+                    .sum();
+                if it.flags & EXPAND != 0 && it.proportion > 0 && prop_sum > 0 {
+                    let avail = ui.available_size();
+                    let h = avail.y / prop_sum as f32 * it.proportion as f32;
+                    ui.allocate_ui(Vec2::new(avail.x, h.max(20.0)), |ui| {
+                        render_inner(ui, st, it.widget)
+                    });
+                } else {
+                    render_inner(ui, st, it.widget);
+                }
+            }
+            let _ = n;
+        })
+    } else {
+        Box::new(|ui: &mut Ui| {
+            for (idx, it) in items.iter().enumerate() {
+                let prop_sum: i64 = items[idx..]
+                    .iter()
+                    .filter(|x| x.flags & EXPAND != 0 && x.proportion > 0)
+                    .map(|x| x.proportion)
+                    .sum();
+                if it.flags & EXPAND != 0 && it.proportion > 0 && prop_sum > 0 {
+                    let avail = ui.available_size();
+                    let w = avail.x / prop_sum as f32 * it.proportion as f32;
+                    ui.allocate_ui(Vec2::new(w.max(20.0), avail.y), |ui| {
+                        render_inner(ui, st, it.widget)
+                    });
+                } else {
+                    render_inner(ui, st, it.widget);
+                }
+            }
+        })
+    };
+    if vertical {
+        ui.vertical(wrap);
+    } else {
+        ui.horizontal(wrap);
+    }
+}
