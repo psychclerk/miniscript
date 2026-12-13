@@ -26,19 +26,15 @@ def read_cstr(data, off):
     return data[off:end if end != -1 else len(data)].decode("latin-1")
 
 
-def main():
-    if len(sys.argv) != 2:
-        print(__doc__)
-        return 2
-    with open(sys.argv[1], "rb") as fh:
+def parse_imports(path):
+    """Return a list of (dll_name, [function names]) for a PE file."""
+    with open(path, "rb") as fh:
         data = fh.read()
     if data[:2] != b"MZ":
-        print("not a PE file (no MZ header)")
-        return 1
+        raise ValueError("not a PE file (no MZ header)")
     pe_off = struct.unpack_from("<I", data, 0x3C)[0]
     if data[pe_off:pe_off + 4] != b"PE\x00\x00":
-        print("not a PE file (no PE signature)")
-        return 1
+        raise ValueError("not a PE file (no PE signature)")
     coff = pe_off + 4
     machine, nsec, _, _, _, opt_size, _ = struct.unpack_from("<HHIIIHH", data, coff)
     opt = coff + 20
@@ -50,8 +46,7 @@ def main():
         dd_off = opt + 96
         thunk_size = 4
     else:
-        print("unknown optional header magic 0x%X" % magic)
-        return 1
+        raise ValueError("unknown optional header magic 0x%X" % magic)
     import_rva, import_size = struct.unpack_from("<II", data, dd_off + 8 * 1)
 
     sec_off = opt + opt_size
@@ -64,16 +59,14 @@ def main():
 
     off = rva_to_offset(import_rva, sections)
     if off is None:
-        print("no import table")
-        return 1
-    print("machine=0x%04X  imports at RVA 0x%X:" % (machine, import_rva))
-    total = 0
+        raise ValueError("no import table")
+    result = []
     while True:
         oft, tds, fc, name_rva, ft = struct.unpack_from("<IIIII", data, off)
         if name_rva == 0:
             break
         dll = read_cstr(data, rva_to_offset(name_rva, sections))
-        print("\n%s" % dll)
+        funcs = []
         thunk_rva = oft or ft
         t_off = rva_to_offset(thunk_rva, sections)
         while True:
@@ -84,14 +77,30 @@ def main():
             if val == 0:
                 break
             if val & (1 << (thunk_size * 8 - 1)):
-                ordinal = val & 0xFFFF
-                print("    (ordinal %d)" % ordinal)
+                funcs.append("(ordinal %d)" % (val & 0xFFFF))
             else:
-                fname = read_cstr(data, rva_to_offset(val, sections) + 2)
-                print("    %s" % fname)
-            total += 1
+                funcs.append(read_cstr(data, rva_to_offset(val, sections) + 2))
             t_off += thunk_size
+        result.append((dll, funcs))
         off += 20
+    return result
+
+
+def main():
+    if len(sys.argv) != 2:
+        print(__doc__)
+        return 2
+    try:
+        imports = parse_imports(sys.argv[1])
+    except ValueError as e:
+        print(e)
+        return 1
+    total = 0
+    for dll, funcs in imports:
+        print(dll)
+        for f in funcs:
+            print("    %s" % f)
+        total += len(funcs)
     print("\n%d imported functions total" % total)
     return 0
 
