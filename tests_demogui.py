@@ -607,7 +607,8 @@ def _real_wx_suite():
                 if item.IsOk():
                     tr.SelectItem(item)
                     tevt = None
-                    for ctor in (lambda: wx.TreeEvent(wx.EVT_TREE_SEL_CHANGED.typeId, tr),
+                    for ctor in (lambda: wx.TreeEvent(wx.EVT_TREE_SEL_CHANGED.typeId, tr, item),
+                                 lambda: wx.TreeEvent(wx.EVT_TREE_SEL_CHANGED.typeId, tr),
                                  lambda: wx.TreeEvent(wx.EVT_TREE_SEL_CHANGED.typeId, tr.GetId())):
                         try:
                             tevt = ctor()
@@ -615,7 +616,6 @@ def _real_wx_suite():
                         except TypeError:
                             continue
                     if tevt is not None:
-                        tevt.SetItem(item)
                         tr.ProcessEvent(tevt)
                     expect("tree-select", "tree: Fruits/Apple")
                 else:
