@@ -3142,7 +3142,7 @@ class MSDatePicker(MSWidget):
 
     def setValue(self, date_map):
         """Set date from map: {year, month, day}."""
-        if isinstance(date_map, MSMap):
+        if isinstance(date_map, dict):
             y = int(as_num(date_map.get("year", 2000)))
             m = int(as_num(date_map.get("month", 1))) - 1
             d = int(as_num(date_map.get("day", 1)))
