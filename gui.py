@@ -3912,7 +3912,7 @@ def inputBox(prompt, default="", cb=NULL):
     val = dlg.GetValue() if ok else ""
     dlg.Destroy()
     if cb is not NULL and cb is not None:
-        _invoke_callback(cb, [val if ok else NULL])
+        _invoke_callback(cb, val if ok else NULL)
     return val
 
 
@@ -3962,7 +3962,7 @@ def colourDialog(initial=(0, 0, 0), cb=NULL):
         dlg.Destroy()
         result = MSMap({"r": col.Red(), "g": col.Green(), "b": col.Blue()})
         if cb is not NULL and cb is not None:
-            _invoke_callback(cb, [result])
+            _invoke_callback(cb, result)
         return result
     dlg.Destroy()
     return NULL
@@ -3979,7 +3979,7 @@ def fontDialog(initial=NULL, cb=NULL):
                         "bold": 1 if f.GetWeight() > _FONTWEIGHT_NORMAL else 0,
                         "italic": 1 if f.GetStyle() == _FONTSTYLE_ITALIC else 0})
         if cb is not NULL and cb is not None:
-            _invoke_callback(cb, [result])
+            _invoke_callback(cb, result)
         return result
     dlg.Destroy()
     return NULL
