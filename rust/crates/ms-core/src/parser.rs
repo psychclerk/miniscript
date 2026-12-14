@@ -269,7 +269,13 @@ impl Parser {
             ),
             _ => false,
         };
-        if !ends_stmt {
+        // A no-paren command call is only a call when its argument starts on
+        // the line where the head expression ended.  Inside brackets EOLs are
+        // suppressed, so without this check the next statement of a function
+        // literal used as a call argument (e.g. a GUI handler body) was
+        // consumed as the command call's argument.
+        let same_line = self.toks[self.pos].line == self.toks[self.pos - 1].line;
+        if !ends_stmt && same_line {
             let mut args = vec![self.parse_expr()?];
             while self.eat_op(",") {
                 self.skip_eols();

@@ -364,6 +364,30 @@ def t_strings_esc_edge():
     eq(o, 'end' + BS + 'z\na"b\n')
 check("string-esc-edge", t_strings_esc_edge)
 
+# --- parser: no-paren command call must not fuse statements ----------------
+def t_no_paren_call_same_line():
+    # Inside brackets the lexer suppresses EOLs.  Two consecutive call
+    # statements in a function literal used as a call argument (the GUI
+    # handler shape) used to fuse into call-of-a-call: the first call's
+    # return value was then invoked with the second call as its argument,
+    # raising E_NULL "calling null" whenever the first call returned null.
+    class Fake:
+        def setValue(self, v): pass
+        def onChange(self, fn): pass
+    i = Interpreter(output=lambda s: None)
+    i.set_global("sld", Fake())
+    i.set_global("g1", Fake())
+    i.run('''
+say = function(msg)
+    print "SAY:" + msg
+end function
+sld.onChange(function(v = null)
+    g1.setValue(7)
+    say("slider: " + 42)
+end function)
+''')
+check("no-paren-call-same-line", t_no_paren_call_same_line)
+
 if FAILS:
     print("\n%d FAILED: %s" % (len(FAILS), ", ".join(FAILS)))
     sys.exit(1)

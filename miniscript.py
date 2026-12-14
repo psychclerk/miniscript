@@ -796,14 +796,12 @@ class Lexer:
             # line even at bracket depth 0.
             if c == "\\" and self.peek(1) == "\n":
                 self.pos += 2
-                self.line += 1
                 had_space = True
                 continue
             if c == "\\" and self.peek(1) == "\r":
                 self.pos += 1
                 if self.peek() == "\n":
                     self.pos += 1
-                self.line += 1
                 had_space = True
                 continue
 
@@ -1591,6 +1589,16 @@ class Parser:
         if t.type in ("EOL", "EOF") or (
             t.type == "KW" and t.text not in _EXPR_START_KWS
         ):
+            return A.ExprStmt(head, line)
+        # A no-paren command call (``print 42``) is only a call when its
+        # argument starts on the line where the head expression ended.
+        # Inside brackets the lexer suppresses EOLs, so without this check
+        # the next statement of a function literal used as a call argument
+        # (e.g. a GUI handler body) was consumed as the command call's
+        # argument -- two consecutive call statements fused into a
+        # call-of-a-call and the first call's return value (often null) was
+        # then invoked.
+        if t.line != self.toks[self.i - 1].line:
             return A.ExprStmt(head, line)
         # Otherwise: a no-paren command call.  Parse comma-separated args
         # to the end of the line (or until 'else'/'else if').
