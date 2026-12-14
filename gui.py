@@ -1592,6 +1592,7 @@ class MSListBox(MSWidget):
         super().__init__(wx_lb)
 
     def appendItem(self, s):    self._wx.Append(as_str(s))
+    addItem = appendItem
     def appendItems(self, items):
         for s in _iter_items(items): self._wx.Append(as_str(s))
     def clear(self):            self._wx.Clear()
@@ -1618,6 +1619,8 @@ class MSListBox(MSWidget):
 
     def onDoubleClick(self, fn):
         self._bind_evt(wx.EVT_LISTBOX_DCLICK, "doubleClick", fn)
+
+    onActivate = onDoubleClick
 
 
 class MSChoice(MSWidget):

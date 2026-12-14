@@ -281,6 +281,26 @@ def t_colour_font_dialog_callbacks():
     assert callable(fd[0][1][1]), "fontDialog callback not passed"
 
 
+def t_widget_methods_exist():
+    """Every X.y(...) widget call in the demo must exist in gui.py.
+
+    The demo targets both engines, so its method names are part of the
+    portable GUI API. This static check needs no wx display.
+    """
+    import ast
+    tree = ast.parse(open("gui.py").read())
+    known = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ClassDef):
+            for item in node.body:
+                if isinstance(item, ast.FunctionDef):
+                    known.add(item.name)
+        elif isinstance(node, ast.FunctionDef):
+            known.add(node.name)
+    for recv, meth in re.findall(r"\b([a-zA-Z_]\w*)\.([a-zA-Z_]\w*)\s*\(", DEMO):
+        assert meth in known, "%s.%s not implemented in gui.py" % (recv, meth)
+
+
 def t_quit_handler_closes():
     interp = make_interp()
     run_ms(interp, "quitDemo()")
@@ -298,6 +318,7 @@ check("choice-handler", t_choice_dialog_handler)
 check("input-callback", t_input_callback)
 check("colour-font-callbacks", t_colour_font_dialog_callbacks)
 check("quit-handler", t_quit_handler_closes)
+check("widget-methods-exist", t_widget_methods_exist)
 
 if FAILS:
     print("\n%d FAILED: %s" % (len(FAILS), ", ".join(FAILS)))
