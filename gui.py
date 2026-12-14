@@ -1928,25 +1928,56 @@ class MSNoteBook(MSWidget):
         except Exception:
             pass
 
+    def _layout_page(self, page):
+        """Force the page's sizer onto the page's *true* current size.
+
+        A plain page.Layout() would be enough if EVT_SIZE were always
+        delivered, but hidden notebook pages never receive one on Windows
+        (no WM_SIZE), and wxWindow::Layout() reads GetVirtualSize() which
+        can be stale for such windows. Setting the sizer dimension
+        directly from the live client rect stretches every wx.EXPAND
+        child to the page width even on a page that has never been
+        selected.
+        """
+        try:
+            s = page.GetSizer()
+            if s is not None:
+                cl = page.GetClientRect()
+                s.SetDimension(0, 0, cl.width, cl.height)
+            else:
+                page.Layout()
+        except Exception:
+            pass
+
     def _layout_all_pages(self):
         try:
             for i in range(self._wx.GetPageCount()):
                 page = self._wx.GetPage(i)
                 if page is not None:
-                    page.Layout()
+                    self._layout_page(page)
         except Exception:
             pass
 
     def _on_size(self, event):
-        self._layout_all_pages()
+        # Handlers bound via Bind() run before the native wxNotebook
+        # resize logic (which runs on Skip) -- the logic that actually
+        # repositions the page panels. Laying out synchronously here
+        # would use stale page geometry. Defer one loop turn so the
+        # pages have their new rects first, then force every page
+        # (including hidden ones, which get no EVT_SIZE on Windows) to
+        # relayout at its true size.
         event.Skip()
-
-    def _on_page_changed(self, event):
         try:
             wx.CallAfter(self._layout_all_pages)
         except Exception:
-            pass
+            self._layout_all_pages()
+
+    def _on_page_changed(self, event):
         event.Skip()
+        try:
+            wx.CallAfter(self._layout_all_pages)
+        except Exception:
+            self._layout_all_pages()
 
     def addPage(self, title, panel):
         if not isinstance(panel, MSPanel):
@@ -3332,6 +3363,32 @@ class MSApp:
             pass
         try:
             w.SendSizeEvent()
+        except Exception:
+            pass
+        # Notebook pages: a frame created at its final size never gets a
+        # second EVT_SIZE after its pages were filled, and hidden notebook
+        # pages never receive EVT_SIZE at all on Windows -- so page sizers
+        # can still hold dimensions computed while the pages were tiny.
+        # Force every notebook page sizer onto the page's true client rect
+        # now that the toplevel has settled.
+        try:
+            stack = list(w.GetChildren())
+            while stack:
+                win = stack.pop()
+                stack.extend(list(win.GetChildren()))
+                if isinstance(win, wx.Notebook):
+                    for i in range(win.GetPageCount()):
+                        pg = win.GetPage(i)
+                        if pg is None:
+                            continue
+                        try:
+                            s = pg.GetSizer()
+                            if s is not None:
+                                r = pg.GetClientRect()
+                                s.SetDimension(0, 0, r.width, r.height)
+                            pg.Layout()
+                        except Exception:
+                            pass
         except Exception:
             pass
 

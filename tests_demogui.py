@@ -501,17 +501,22 @@ def _real_wx_suite():
                     report("FAIL", "layout-page%d" % i, "; ".join(bad[:3]))
                 else:
                     report("PASS", "layout-page%d" % i)
-                # Width audit: every direct child of a page panel must span
-                # (most of) the page width -- they are all sizer-managed with
-                # EXPAND. A narrow child means the sizer's width allocation
-                # never re-ran after the child was added.
+                # Width audit: every child added with wx.EXPAND must span (most of) the
+                # page width; items without wx.EXPAND keep their natural width
+                # (left-aligned) by wx design. A narrow EXPAND child means the
+                # page sizer never re-ran at the page's real size (the classic
+                # hidden-notebook-page stale-layout bug).
                 pgw = pg.GetClientRect().width
+                vsz = pg.GetSizer()
                 narrow = []
                 for k in pg.GetChildren():
                     kw = k.GetRect().width
-                    if kw > 1 and pgw > 20 and kw < pgw * 0.6:
-                        narrow.append("%s(%s) width %d of %d" % (
-                            type(k).__name__, _label_of(k)[:20], kw, pgw))
+                    if kw > 1 and pgw > 20:
+                        it = vsz.GetItem(k) if vsz is not None else None
+                        if it is not None and not (it.GetFlag() & wx.EXPAND):
+                            continue
+                        if kw < pgw * 0.6:
+                            narrow.append("%s(%s) width %d of %d" % (type(k).__name__, _label_of(k)[:20], kw, pgw))
                 if narrow:
                     report("FAIL", "width-page%d" % i, "; ".join(narrow[:3]))
                 else:
