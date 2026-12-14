@@ -178,8 +178,8 @@ tb.addTool("Quit", @quitDemo, null, "Leave the demo")
 // 5. Notebook scaffolding
 // ---------------------------------------------------------------------
 
-nb = gui.notebook(f)
 mainPanel = gui.panel(f)
+nb = gui.notebook(mainPanel)
 mainSizer = gui.boxSizer("vertical")
 mainSizer.add(nb, 1, gui.EXPAND)
 mainPanel.setSizer(mainSizer)
