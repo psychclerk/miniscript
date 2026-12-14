@@ -3529,9 +3529,19 @@ def hyperlink(parent, text="", url=""):
 
 def calendar(parent):
     _require_interp(); _require_wx()
+    # CalendarCtrl lives in the wx.calendar submodule on some wxPython
+    # builds and in wx.adv on others (e.g. Phoenix on Windows).
+    ctrl = None
     try:
         import wx.calendar
         ctrl = wx.calendar.CalendarCtrl(_wx_parent(parent))
+    except ImportError:
+        try:
+            import wx.adv
+            ctrl = wx.adv.CalendarCtrl(_wx_parent(parent))
+        except Exception as e:
+            raise GUIError("calendar unavailable: {}".format(e),
+                           hint="wxPython build may lack the calendar module")
     except Exception as e:
         raise GUIError("calendar unavailable: {}".format(e),
                        hint="wxPython build may lack the calendar module")
