@@ -303,9 +303,14 @@ def t_python_app_run_preserves_onclose():
     start = src.index("def run(self):", src.index("class MSApp"))
     end = src.index("def exit(self):", start)
     body = src[start:end]
-    assert "GetTopLevelWindows" not in body, (
-        "MSApp.run unbinds EVT_CLOSE from top-level windows, "
-        "wiping frame.onClose handlers before MainLoop")
+    # The only Unbind allowed in run() is on the wx.App object itself
+    # (self._wx.Unbind).  Iterating top-level windows (e.g. for the
+    # relayout pass) must never unbind their event handlers.
+    for line in body.splitlines():
+        if "Unbind" in line:
+            assert "self._wx.Unbind" in line, (
+                "MSApp.run unbinds EVT_CLOSE from something other than the "
+                "wx.App object, wiping frame.onClose handlers: " + line.strip())
 
 
 check("onclose-registered", t_onclose_registered)

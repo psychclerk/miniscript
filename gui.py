@@ -3256,7 +3256,31 @@ class MSApp:
         # NOTE: do not unbind EVT_CLOSE from top-level windows here --
         # frames with a script-registered onClose handler (frame.onClose)
         # must keep it so the close guard can veto unsaved changes.
+        # Re-run the layout chain once the script has finished building its
+        # UI.  Construction-time Layout() calls ran while the panels were at
+        # their default (tiny) sizes, and a frame created with its final size
+        # gets no further EVT_SIZE from Show() -- so content added after its
+        # container was laid out (e.g. notebook pages filled after
+        # nb.addPage) kept the stale positions and piled up.  CallAfter runs
+        # once the main loop starts and the frame has its real size;
+        # SendSizeEvent cascades EVT_SIZE through every child sizer.
+        try:
+            for w in list(wx.GetTopLevelWindows()):
+                wx.CallAfter(self._relayout_toplevel, w)
+        except Exception:
+            pass
         self._wx.MainLoop()
+
+    @staticmethod
+    def _relayout_toplevel(w):
+        try:
+            w.Layout()
+        except Exception:
+            pass
+        try:
+            w.SendSizeEvent()
+        except Exception:
+            pass
 
     def exit(self):
         wx.CallAfter(self._wx.ExitMainLoop)
