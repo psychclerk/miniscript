@@ -466,6 +466,14 @@ def _real_wx_suite():
             def click(w):
                 fire(w, wx.EVT_BUTTON.typeId)
 
+            def _label_of(w):
+                for getter in ("GetLabelText", "GetLabel"):
+                    try:
+                        return getattr(w, getter)() or ""
+                    except Exception:
+                        continue
+                return ""
+
             def audit(i):
                 pg = page(i)
                 bad = []
@@ -482,9 +490,9 @@ def _real_wx_suite():
                             if inter.width > 2 and inter.height > 2:
                                 bad.append("%s(%s) overlaps %s(%s)" % (
                                     type(wa).__name__,
-                                    (wa.GetLabelText() or "?")[:20],
+                                    _label_of(wa)[:20],
                                     type(wb).__name__,
-                                    (wb.GetLabelText() or "?")[:20]))
+                                    _label_of(wb)[:20]))
                     for k in kids:
                         walk(k)
 

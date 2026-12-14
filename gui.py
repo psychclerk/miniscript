@@ -119,6 +119,18 @@ except Exception as _e:
     wx = None
     _WX_IMPORT_ERROR = _e
 
+# Font constants moved around in newer wxPython builds (NORMAL_WEIGHT /
+# ITALIC were dropped in favour of FONTWEIGHT_NORMAL / FONTSTYLE_ITALIC);
+# resolve whichever pair this build provides.
+if _WX_AVAILABLE:
+    _FONTWEIGHT_NORMAL = getattr(wx, "FONTWEIGHT_NORMAL",
+                                 getattr(wx, "NORMAL_WEIGHT", 400))
+    _FONTSTYLE_ITALIC = getattr(wx, "FONTSTYLE_ITALIC",
+                                getattr(wx, "ITALIC", 93))
+else:
+    _FONTWEIGHT_NORMAL = 400
+    _FONTSTYLE_ITALIC = 93
+
 
 def _try_import_submodule(name):
     if not _WX_AVAILABLE:
@@ -1868,8 +1880,11 @@ class MSTreeCtrl(MSWidget):
         return item
 
     def _path_of(self, item):
+        # The hidden root item is not part of a path -- addItem("", "Fruits")
+        # yields "Fruits" (matching the Rust engine), not "root/Fruits".
+        root = self._wx.GetRootItem()
         parts = []
-        while item.IsOk():
+        while item.IsOk() and item != root:
             txt = self._wx.GetItemText(item)
             if not txt and not parts: break
             parts.append(txt)
@@ -3218,8 +3233,8 @@ class MSFontPicker(MSWidget):
         f = self._wx.GetSelectedFont()
         return MSMap({"face": f.GetFaceName(),
                        "pointSize": f.GetPointSize(),
-                       "bold": 1 if f.GetWeight() > wx.NORMAL_WEIGHT else 0,
-                       "italic": 1 if f.GetStyle() == wx.ITALIC else 0})
+                       "bold": 1 if f.GetWeight() > _FONTWEIGHT_NORMAL else 0,
+                       "italic": 1 if f.GetStyle() == _FONTSTYLE_ITALIC else 0})
 
 
 class MSDirPicker(MSWidget):
@@ -3943,8 +3958,8 @@ def fontDialog(initial=NULL, cb=NULL):
         dlg.Destroy()
         result = MSMap({"face": f.GetFaceName(),
                         "pointSize": f.GetPointSize(),
-                        "bold": 1 if f.GetWeight() > wx.NORMAL_WEIGHT else 0,
-                        "italic": 1 if f.GetStyle() == wx.ITALIC else 0})
+                        "bold": 1 if f.GetWeight() > _FONTWEIGHT_NORMAL else 0,
+                        "italic": 1 if f.GetStyle() == _FONTSTYLE_ITALIC else 0})
         if cb is not NULL and cb is not None:
             _invoke_callback(cb, [result])
         return result
