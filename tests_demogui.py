@@ -606,9 +606,17 @@ def _real_wx_suite():
                 item = tr.GetFirstChild(tr.GetRootItem())[0]
                 if item.IsOk():
                     tr.SelectItem(item)
-                    tevt = wx.TreeEvent(wx.EVT_TREE_SEL_CHANGED.typeId, tr.GetId())
-                    tevt.SetItem(item)
-                    tr.ProcessEvent(tevt)
+                    tevt = None
+                    for ctor in (lambda: wx.TreeEvent(wx.EVT_TREE_SEL_CHANGED.typeId, tr),
+                                 lambda: wx.TreeEvent(wx.EVT_TREE_SEL_CHANGED.typeId, tr.GetId())):
+                        try:
+                            tevt = ctor()
+                            break
+                        except TypeError:
+                            continue
+                    if tevt is not None:
+                        tevt.SetItem(item)
+                        tr.ProcessEvent(tevt)
                     expect("tree-select", "tree: Fruits/Apple")
                 else:
                     report("FAIL", "tree-select", "no root child")
