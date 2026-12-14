@@ -1901,14 +1901,34 @@ class MSNoteBook(MSWidget):
             wx_nb.Bind(wx.EVT_SIZE, self._on_size)
         except Exception:
             pass
-
-    def _on_size(self, event):
+        # Hidden pages never receive EVT_SIZE (Windows does not deliver
+        # WM_SIZE to hidden windows), so a page's sizer only runs while that
+        # page is selected. Content added after the page was laid out (the
+        # demogui pattern: children are added after nb.addPage) then kept
+        # stale positions and piled up on every tab except the one selected
+        # during startup. Lay out ALL pages on notebook resize, and again
+        # after each page switch once wx has positioned the new page.
         try:
-            i = self._wx.GetSelection()
-            if i is not None and i >= 0:
+            wx_nb.Bind(wx.EVT_NOTEBOOK_PAGE_CHANGED, self._on_page_changed)
+        except Exception:
+            pass
+
+    def _layout_all_pages(self):
+        try:
+            for i in range(self._wx.GetPageCount()):
                 page = self._wx.GetPage(i)
                 if page is not None:
                     page.Layout()
+        except Exception:
+            pass
+
+    def _on_size(self, event):
+        self._layout_all_pages()
+        event.Skip()
+
+    def _on_page_changed(self, event):
+        try:
+            wx.CallAfter(self._layout_all_pages)
         except Exception:
             pass
         event.Skip()
