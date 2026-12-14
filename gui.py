@@ -3447,7 +3447,7 @@ def slider(parent, min_=0, max_=100, value=50):
 
 def spinCtrl(parent, min_=0, max_=100, value=0):
     _require_interp(); _require_wx()
-    sc = wx.SpinCtrl(_wx_parent(parent), value=int(as_num(value, 0)),
+    sc = wx.SpinCtrl(_wx_parent(parent), value=str(int(as_num(value, 0))),
                      min=int(as_num(min_, 0)), max=int(as_num(max_, 100)))
     return MSSpinCtrl(sc)
 
