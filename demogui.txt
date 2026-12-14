@@ -487,6 +487,7 @@ pgView = newPage("Views")
 pgView[1].add(gui.label(pgView[0], "Splitter with an HTML window and a Markdown view; below, a code editor with line numbers and MiniScript highlighting."), 0, gui.ALL, 8)
 
 vs = gui.splitter(pgView[0])
+pgView[1].add(vs, 1, gui.EXPAND + gui.ALL, 4)
 hw = gui.panel(vs)
 mdHost = gui.panel(vs)
 vs.splitHorizontally(hw, mdHost, 200)

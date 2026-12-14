@@ -613,9 +613,11 @@ def _real_wx_suite():
             if tr:
                 item = tr.GetFirstChild(tr.GetRootItem())[0]
                 if item.IsOk():
-                    tr.SelectItem(item)
+                    grandchild = tr.GetFirstChild(item)[0]
+                    target = grandchild if grandchild.IsOk() else item
+                    tr.SelectItem(target)
                     tevt = None
-                    for ctor in (lambda: wx.TreeEvent(wx.EVT_TREE_SEL_CHANGED.typeId, tr, item),
+                    for ctor in (lambda: wx.TreeEvent(wx.EVT_TREE_SEL_CHANGED.typeId, tr, target),
                                  lambda: wx.TreeEvent(wx.EVT_TREE_SEL_CHANGED.typeId, tr),
                                  lambda: wx.TreeEvent(wx.EVT_TREE_SEL_CHANGED.typeId, tr.GetId())):
                         try:
