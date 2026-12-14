@@ -363,20 +363,6 @@ def t_quit_handler_closes():
     eq(len(closes), 1)
 
 
-check("loads-and-builds-ui", t_loads_and_builds_ui)
-check("all-widgets-used", t_all_widgets_used)
-check("only-portable-gui-calls", t_only_portable_gui_calls)
-check("menus-and-toolbar-wired", t_menus_and_toolbar_wired)
-check("accelerators", t_accelerators_declared)
-check("pages-have-sizers", t_pages_have_sizers)
-check("every-handler-runs", t_every_handler_runs)
-check("confirm-handler", t_confirm_dialog_handler)
-check("choice-handler", t_choice_dialog_handler)
-check("input-callback", t_input_callback)
-check("colour-font-callbacks", t_colour_font_dialog_callbacks)
-check("widget-methods-exist", t_widget_methods_exist)
-check("quit-handler", t_quit_handler_closes)
-
 
 # ===========================================================================
 # real-wx tier
@@ -710,7 +696,25 @@ def _real_wx_suite():
 
 
 if "--real-wx" in sys.argv:
+    # The real suite must import the REAL gui.py: run before the mock tier
+    # executes (its make_interp() poisons sys.modules["gui"] with the mock)
+    # and evict any cached module first.
+    sys.modules.pop("gui", None)
     sys.exit(_real_wx_suite())
+
+check("loads-and-builds-ui", t_loads_and_builds_ui)
+check("all-widgets-used", t_all_widgets_used)
+check("only-portable-gui-calls", t_only_portable_gui_calls)
+check("menus-and-toolbar-wired", t_menus_and_toolbar_wired)
+check("accelerators", t_accelerators_declared)
+check("pages-have-sizers", t_pages_have_sizers)
+check("every-handler-runs", t_every_handler_runs)
+check("confirm-handler", t_confirm_dialog_handler)
+check("choice-handler", t_choice_dialog_handler)
+check("input-callback", t_input_callback)
+check("colour-font-callbacks", t_colour_font_dialog_callbacks)
+check("widget-methods-exist", t_widget_methods_exist)
+check("quit-handler", t_quit_handler_closes)
 
 if FAILS:
     print("\n%d FAILED: %s" % (len(FAILS), ", ".join(FAILS)))
