@@ -2497,10 +2497,12 @@ class MSTimePicker(MSWidget):
         h = int(as_num(hour, dt.GetHour()))
         m = int(as_num(minute, dt.GetMinute()))
         s = int(as_num(second, dt.GetSecond()))
-        # wx.adv.TimePickerCtrl has no direct SetTime; build a DateTime
+        # wx.adv.TimePickerCtrl has no direct SetTime; build a DateTime.
+        # DateTime.Set takes these positionally in wxPython Phoenix -- the
+        # hour=/minute= keyword form is not accepted.
         try:
             new_dt = wx.DateTime()
-            new_dt.Set(hour=h, minute=m, second=s)
+            new_dt.Set(1, wx.DateTime.Mon, 2000, h, m, s)
             self._wx.SetValue(new_dt)
         except Exception as e:
             raise GUIError("timePicker.setValue failed: {}".format(e))
@@ -3382,6 +3384,11 @@ def multilineText(parent, default=""):
 
 def richText(parent, default=""):
     _require_interp(); _require_wx()
+    try:
+        import wx.richtext
+    except Exception as e:
+        raise GUIError("richText unavailable: {}".format(e),
+                       hint="wxPython build may lack the richtext module")
     ctrl = wx.richtext.RichTextCtrl(_wx_parent(parent), value=as_str(default))
     return MSRichText(ctrl)
 
