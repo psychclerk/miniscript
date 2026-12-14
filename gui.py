@@ -55,6 +55,7 @@ Generic lifecycle on every widget:
 import sys
 import traceback
 import functools
+import weakref
 
 from miniscript import (
     MSList, MSMap, NULL,
@@ -1902,6 +1903,42 @@ class MSTreeCtrl(MSWidget):
 # Notebook
 # ===========================================================================
 
+# All notebooks created by this module (weak refs). The relayout fixups
+# (startup idle pass, app.run relayout) use this registry instead of walking
+# wx.GetTopLevelWindows(), which not every Phoenix build exposes.
+_ALL_NOTEBOOKS = []
+
+
+def _force_notebook_pages_layout(nb_wx):
+    """Force every page of the notebook to relayout at its live size.
+
+    Sets each page's sizer dimension from the page's *live* client rect
+    instead of trusting page.Layout() alone: wxWindow::Layout reads
+    GetVirtualSize(), which can be stale for pages that were resized while
+    hidden (Windows sends no WM_SIZE to hidden windows), leaving every
+    wx.EXPAND child stuck at its natural width -- worst for controls whose
+    best width is tiny, like an empty RichTextCtrl (which collapses to a
+    sliver).
+    """
+    try:
+        count = nb_wx.GetPageCount()
+    except Exception:
+        return
+    for i in range(count):
+        try:
+            page = nb_wx.GetPage(i)
+            if page is None:
+                continue
+            s = page.GetSizer()
+            if s is not None:
+                r = page.GetClientRect()
+                s.SetDimension(0, 0, r.width, r.height)
+            else:
+                page.Layout()
+        except Exception:
+            pass
+
+
 class MSNoteBook(MSWidget):
     def __init__(self, wx_nb):
         super().__init__(wx_nb)
@@ -1950,13 +1987,17 @@ class MSNoteBook(MSWidget):
             pass
 
     def _layout_all_pages(self):
+        _force_notebook_pages_layout(self._wx)
+
+    def _on_page_shown(self, page_wx, event):
+        # Windows never sends EVT_SIZE to a hidden window, so a page's
+        # sizer can be stale the first time it becomes visible; force one
+        # relayout at its live size whenever it is shown (tab switch).
+        event.Skip()
         try:
-            for i in range(self._wx.GetPageCount()):
-                page = self._wx.GetPage(i)
-                if page is not None:
-                    self._layout_page(page)
+            wx.CallAfter(self._layout_page, page_wx)
         except Exception:
-            pass
+            self._layout_page(page_wx)
 
     def _on_size(self, event):
         # Handlers bound via Bind() run before the native wxNotebook
@@ -1983,6 +2024,12 @@ class MSNoteBook(MSWidget):
         if not isinstance(panel, MSPanel):
             raise GUIError("addPage: expected a gui.panel")
         self._wx.AddPage(panel._wx, as_str(title))
+        try:
+            page_wx = panel._wx
+            panel._wx.Bind(wx.EVT_SHOW,
+                           lambda evt, pw=page_wx: self._on_page_shown(pw, evt))
+        except Exception:
+            pass
         # Lay out the new page (and its sizer) immediately.  Without this the
         # first page can render at its best/min size instead of filling the
         # notebook page area, until a size event finally arrives -- which is
@@ -3365,30 +3412,16 @@ class MSApp:
             w.SendSizeEvent()
         except Exception:
             pass
-        # Notebook pages: a frame created at its final size never gets a
-        # second EVT_SIZE after its pages were filled, and hidden notebook
-        # pages never receive EVT_SIZE at all on Windows -- so page sizers
-        # can still hold dimensions computed while the pages were tiny.
-        # Force every notebook page sizer onto the page's true client rect
-        # now that the toplevel has settled.
+        # Notebook pages: hidden pages never receive EVT_SIZE on Windows,
+        # so their sizers can still hold dimensions computed while the page
+        # was small -- every wx.EXPAND child stays stuck at its natural
+        # width. Force one relayout of every tracked notebook now that the
+        # toplevel has settled.
         try:
-            stack = list(w.GetChildren())
-            while stack:
-                win = stack.pop()
-                stack.extend(list(win.GetChildren()))
-                if isinstance(win, wx.Notebook):
-                    for i in range(win.GetPageCount()):
-                        pg = win.GetPage(i)
-                        if pg is None:
-                            continue
-                        try:
-                            s = pg.GetSizer()
-                            if s is not None:
-                                r = pg.GetClientRect()
-                                s.SetDimension(0, 0, r.width, r.height)
-                            pg.Layout()
-                        except Exception:
-                            pass
+            for ref in list(_ALL_NOTEBOOKS):
+                nb = ref()
+                if nb is not None:
+                    _force_notebook_pages_layout(nb)
         except Exception:
             pass
 
@@ -3424,6 +3457,47 @@ class MSApp:
 # factories
 # ===========================================================================
 
+def _install_startup_relayout(app_wx):
+    """One-shot idle fixup for notebook pages.
+
+    Fires once, when the main loop has drained every pending event (show,
+    initial size cascade, paints). Hidden notebook pages never receive
+    EVT_SIZE on Windows, so pages whose notebook was still small when they
+    were filled keep degenerate layouts (children packed at natural size in
+    the top-left corner, an empty RichTextCtrl collapsing to a sliver).
+    After the settle point, force one relayout of every tracked notebook:
+    first its own size event (resizes all page panels), then each page's
+    sizer onto the page's live client rect.
+    """
+    fired = []
+
+    def on_idle(evt):
+        if fired:
+            return
+        fired.append(True)
+        try:
+            app_wx.Unbind(wx.EVT_IDLE, handler=on_idle)
+        except Exception:
+            pass
+        for ref in list(_ALL_NOTEBOOKS):
+            nb = ref()
+            if nb is None:
+                continue
+            try:
+                nb.SendSizeEvent()
+            except Exception:
+                pass
+            try:
+                wx.CallAfter(_force_notebook_pages_layout, nb)
+            except Exception:
+                _force_notebook_pages_layout(nb)
+
+    try:
+        app_wx.Bind(wx.EVT_IDLE, on_idle)
+    except Exception:
+        pass
+
+
 def app():
     _require_interp(); _require_wx()
     a = wx.GetApp() or wx.App(False)
@@ -3431,6 +3505,8 @@ def app():
         a.SetAppName("MiniScript")
     except Exception:
         pass
+
+    _install_startup_relayout(a)
     try:
         enable = getattr(a, "EnableHighDpiSupport", None)
         if callable(enable):
@@ -3605,7 +3681,9 @@ def progressBar(parent, max_=100):
 
 def notebook(parent):
     _require_interp(); _require_wx()
-    return MSNoteBook(wx.Notebook(_wx_parent(parent)))
+    nb_wx = wx.Notebook(_wx_parent(parent))
+    _ALL_NOTEBOOKS.append(weakref.ref(nb_wx))
+    return MSNoteBook(nb_wx)
 
 
 def tabs(parent):
