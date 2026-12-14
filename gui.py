@@ -2502,7 +2502,7 @@ class MSTimePicker(MSWidget):
         # hour=/minute= keyword form is not accepted.
         try:
             new_dt = wx.DateTime()
-            new_dt.Set(1, wx.DateTime.Mon, 2000, h, m, s)
+            new_dt.Set(1, wx.DateTime.Jan, 2000, h, m, s)
             self._wx.SetValue(new_dt)
         except Exception as e:
             raise GUIError("timePicker.setValue failed: {}".format(e))
