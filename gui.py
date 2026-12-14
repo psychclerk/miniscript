@@ -3262,6 +3262,24 @@ class MSSizer:
             w = widget
         self._wx.Add(w, int(as_num(proportion)),
                      int(as_num(flag)), scaled_px(int(as_num(border))))
+        # Re-run the layout after every add: children added after their
+        # container was laid out (the common script pattern -- e.g. notebook
+        # pages filled after nb.addPage, buttons added after
+        # scrolledWindow.setSizer) would otherwise keep the stale sizes
+        # computed while the sizer was empty/tiny. Layout() repositions the
+        # siblings; FitInside() (scrolled windows only) grows the virtual
+        # size so scrollbars appear.
+        cw = self._wx.GetContainingWindow()
+        if cw is not None:
+            try:
+                cw.Layout()
+            except Exception:
+                pass
+            if hasattr(cw, "SetScrollRate") and hasattr(cw, "FitInside"):
+                try:
+                    cw.FitInside()
+                except Exception:
+                    pass
 
     def addSpacer(self, size):
         self._wx.AddSpacer(scaled_px(int(as_num(size))))

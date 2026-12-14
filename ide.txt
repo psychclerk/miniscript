@@ -1364,6 +1364,7 @@ app.onIdle(@onIdle)
 addTab("Welcome", welcome, "")
 globals.funcDirty = 1
 
+f.center()
 f.show()
 
 // The sash positions given to splitHorizontally/splitVertically were

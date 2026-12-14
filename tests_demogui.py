@@ -501,6 +501,21 @@ def _real_wx_suite():
                     report("FAIL", "layout-page%d" % i, "; ".join(bad[:3]))
                 else:
                     report("PASS", "layout-page%d" % i)
+                # Width audit: every direct child of a page panel must span
+                # (most of) the page width -- they are all sizer-managed with
+                # EXPAND. A narrow child means the sizer's width allocation
+                # never re-ran after the child was added.
+                pgw = pg.GetClientRect().width
+                narrow = []
+                for k in pg.GetChildren():
+                    kw = k.GetRect().width
+                    if kw > 1 and pgw > 20 and kw < pgw * 0.6:
+                        narrow.append("%s(%s) width %d of %d" % (
+                            type(k).__name__, _label_of(k)[:20], kw, pgw))
+                if narrow:
+                    report("FAIL", "width-page%d" % i, "; ".join(narrow[:3]))
+                else:
+                    report("PASS", "width-page%d" % i)
 
             # ---- 1. Basic
             visit(0)

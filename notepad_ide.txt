@@ -479,5 +479,6 @@ welcome = welcome + "- Line numbers, 4-space tabs, find/replace (Ctrl+F)" + char
 welcome = welcome + "- Multi-tab, modified-flag tracking, line/col status bar" + char(10)
 addTab("Welcome", welcome, "")
 
+f.center()
 f.show()
 app.run()
