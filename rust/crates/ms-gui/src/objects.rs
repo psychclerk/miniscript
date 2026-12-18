@@ -1310,6 +1310,20 @@ impl WidgetMethod {
                     _ => err(MsErr::ty("addRow requires a listCtrl")),
                 })
             }
+            // Python parity: MSListCtrl.getRowCount / getColumnCount
+            // (wx GetItemCount / GetColumnCount); also valid on listBox
+            // (item count) and grid (row/column counts).
+            "getRowCount" => st_call(&st, |s| match s.get(id) {
+                Some(Kind::ListCtrl { rows, .. }) => Ok(Value::num(rows.len() as f64)),
+                Some(Kind::ListBox { items, .. }) => Ok(Value::num(items.len() as f64)),
+                Some(Kind::GridView { rows, .. }) => Ok(Value::num(*rows as f64)),
+                _ => Ok(Value::num(0.0)),
+            }),
+            "getColumnCount" => st_call(&st, |s| match s.get(id) {
+                Some(Kind::ListCtrl { cols, .. }) => Ok(Value::num(cols.len() as f64)),
+                Some(Kind::GridView { cols, .. }) => Ok(Value::num(*cols as f64)),
+                _ => Ok(Value::num(0.0)),
+            }),
             "setMin" => {
                 let v = num_arg(&args, 0, 0.0);
                 st_call(&st, |s| match s.get_mut(id) {
