@@ -1440,6 +1440,15 @@ impl WidgetMethod {
                     Ok::<Value, Signal>(Value::Null)
                 })
             }
+            // frame.center() -- centre the window on its monitor when the
+            // event loop starts. Python parity: wx frame.Centre(); ide.txt,
+            // notepad_ide.txt and demogui.txt all call this before show().
+            "center" | "centre" => {
+                st_call(&st, |s| {
+                    s.center = true;
+                    Ok::<Value, Signal>(Value::Null)
+                })
+            }
             "focus" | "setFocus" => st_call(&st, |s| match s.get_mut(id) {
                 Some(Kind::MultiText { pending_focus, .. })
                 | Some(Kind::TextField { pending_focus, .. }) => {

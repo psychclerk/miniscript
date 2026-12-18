@@ -23,6 +23,8 @@ unsafe impl Send for SendPtr {}
 pub struct MsApp {
     st: SharedState,
     ptr: SendPtr,
+    /// `frame.center()` honoured once, on the first rendered frame.
+    center_done: bool,
 }
 
 pub fn run_app(st: SharedState, ptr: *mut Interp) -> Result<(), String> {
@@ -43,7 +45,7 @@ pub fn run_app(st: SharedState, ptr: *mut Interp) -> Result<(), String> {
     eframe::run_native(
         "MiniScript",
         opts,
-        Box::new(move |_cc| Ok(Box::new(MsApp { st, ptr: SendPtr(ptr) }))),
+        Box::new(move |_cc| Ok(Box::new(MsApp { st, ptr: SendPtr(ptr), center_done: false }))),
     )
     .map_err(|e| format!("could not open the GUI window: {}", e))
 }
@@ -149,6 +151,23 @@ impl MsApp {
     pub fn do_update(&mut self, ctx: &egui::Context) {
         self.handle_accelerators(ctx);
         let st = self.st.clone();
+
+        // frame.center(): once the monitor is known (first frame), place
+        // the window in the centre of its monitor. Both monitor_size and
+        // OuterPosition are in logical points. Python parity: wx's
+        // frame.Centre(), called by ide.txt / notepad_ide.txt / demogui.txt.
+        if !self.center_done && st.borrow().center {
+            let (monitor, inner) = ctx
+                .input(|i| (i.viewport().monitor_size, i.screen_rect.size()));
+            if let Some(monitor) = monitor {
+                let pos = egui::Pos2::new(
+                    (monitor.x - inner.x).max(0.0) / 2.0,
+                    (monitor.y - inner.y).max(0.0) / 2.0,
+                );
+                ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(pos));
+                self.center_done = true;
+            }
+        }
 
         let close_req = ctx.input(|i| i.viewport().close_requested());
         if close_req {
@@ -2071,7 +2090,7 @@ mod tests {
             dlg_panel(&mut s, DialogKind::Font { faces: vec!["Hack".into(), "serif".into()], sel: 0, size: 12.0, bold: false, italic: false, cb: None, target: Some(fp) });
             dlg_panel(&mut s, DialogKind::Prompt { prompt: "n?".into(), text: "1".into(), cb: None });
         }
-        let mut app = MsApp { st: st.clone(), ptr: SendPtr(std::ptr::null_mut()) };
+        let mut app = MsApp { st: st.clone(), ptr: SendPtr(std::ptr::null_mut()), center_done: false };
         st.borrow_mut().running = true;
         let ctx = egui::Context::default();
         for pass in 0..4 {

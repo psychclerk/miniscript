@@ -287,6 +287,9 @@ pub struct GuiState {
     pub force_close: bool,
     pub title: String,
     pub size: (f32, f32),
+    /// Set by `frame.center()`: on the first frame, place the window in the
+    /// centre of its monitor (mirrors wx's frame.Centre()).
+    pub center: bool,
     pub root: Option<usize>,
     pub dialogs: Vec<usize>,
     pub toolbar: Option<usize>,
@@ -308,6 +311,7 @@ impl GuiState {
             force_close: false,
             title: "MiniScript".to_string(),
             size: (900.0, 650.0),
+            center: false,
             root: None,
             dialogs: Vec::new(),
             toolbar: None,
