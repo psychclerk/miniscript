@@ -13,6 +13,23 @@ pub const BOTTOM: i64 = 32;
 pub const ALIGN_CENTER: i64 = 64;
 pub const ALIGN_CENTER_VERTICAL: i64 = 128;
 pub const ALIGN_CENTER_HORIZONTAL: i64 = 256;
+// Python parity: gui.py's no-wx fallback values, so sizer-flag arithmetic
+// is identical across engines.
+pub const CENTER: i64 = 0x0200;
+pub const ALIGN_LEFT: i64 = 0x0400;
+pub const ALIGN_RIGHT: i64 = 0x0800;
+pub const ALIGN_TOP: i64 = 0x1000;
+pub const ALIGN_BOTTOM: i64 = 0x2000;
+pub const GROW: i64 = 0x1000 | 0x2000;
+pub const SHAPED: i64 = 0x4000;
+pub const FIXED: i64 = 0x8000;
+pub const BORDER_DEFAULT: i64 = 0x0000;
+pub const BORDER_NONE: i64 = 0x0040;
+pub const PAD_S: i64 = 4;
+pub const PAD_M: i64 = 8;
+pub const PAD_L: i64 = 16;
+pub const GAP: i64 = 12;
+pub const SCALE: f64 = 1.0;
 
 /// Built-in dialog payloads rendered directly by the app (a "Custom" dialog
 /// is an ordinary panel whose children the script built).
@@ -54,6 +71,9 @@ pub struct ToolDef {
     pub enabled: bool,
     pub tip: String,
     pub sep: bool,
+    /// Checkable (toggle) tool; `checked` is its current state.
+    pub checkable: bool,
+    pub checked: bool,
 }
 
 #[derive(Clone)]
@@ -63,12 +83,18 @@ pub struct MenuItemDef {
     pub sep: bool,
     /// Accelerator parsed from a trailing "\tCtrl+X" in the label.
     pub accel: Option<String>,
+    /// Some = checkable item with this checked state.
+    pub checked: Option<bool>,
+    pub enabled: bool,
+    /// Submenu items (addSubMenu); rendered as a nested egui menu.
+    pub sub: Option<std::rc::Rc<std::cell::RefCell<Vec<MenuItemDef>>>>,
 }
 
 #[derive(Clone)]
 pub struct MenuDef {
     pub title: String,
-    pub items: Vec<MenuItemDef>,
+    /// Shared so a MenuObj (script handle) writes through to the bar.
+    pub items: std::rc::Rc<std::cell::RefCell<Vec<MenuItemDef>>>,
 }
 
 pub enum Kind {
@@ -106,6 +132,14 @@ pub enum Kind {
         on_change: Option<Value>,
         on_enter: Option<Value>,
         pending_focus: bool,
+        /// searchCtrl: max input length; 0 = unlimited. Python parity:
+        /// wx.TextCtrl.SetMaxLength.
+        max_len: i64,
+        /// searchCtrl: search/cancel button callbacks + visibility.
+        on_search: Option<Value>,
+        on_cancel: Option<Value>,
+        show_cancel: bool,
+        show_search: bool,
     },
     MultiText {
         text: String,
@@ -125,6 +159,14 @@ pub enum Kind {
         undo_stack: Vec<String>,
         redo_stack: Vec<String>,
         last_edit: f64,
+        /// Rich-text style state applied to the selection/new text
+        /// (Python parity: richText applyBold/Italic/Underline,
+        /// setFontSize, setTextColor, getStyle).
+        style_bold: bool,
+        style_italic: bool,
+        style_underline: bool,
+        style_size: f32,
+        text_colour: Option<[u8; 3]>,
     },
     ToolBar {
         tools: Vec<ToolDef>,
@@ -160,6 +202,7 @@ pub enum Kind {
         sel: Option<i64>,
         on_select: Option<Value>,
         on_activate: Option<Value>,
+        on_col_click: Option<Value>,
     },
     Choice {
         items: Vec<String>,
@@ -194,6 +237,8 @@ pub enum Kind {
     },
     ImageWidget {
         path: String,
+        /// "normal" | "stretch" | "aspect_fit" | "aspect_fill"
+        scale_mode: String,
     },
     Hyperlink {
         text: String,
@@ -236,6 +281,17 @@ pub enum Kind {
         content: String,
         markdown: bool,
     },
+    Spacer {
+        size: f32,
+    },
+    WebView {
+        url: String,
+        title: String,
+        history: Vec<String>,
+        idx: usize,
+        on_loaded: Option<Value>,
+        on_navigate: Option<Value>,
+    },
     GridView {
         rows: usize,
         cols: usize,
@@ -273,8 +329,62 @@ pub struct SizerItem {
     pub border: i64,
 }
 
+/// Per-widget script-visible attributes that don't belong in the egui
+/// layout model: name, parent, enable/show state, colours, geometry
+/// overrides. Written by the parity API (getName/setName/getSize/...).
+#[derive(Clone)]
+pub struct WidgetMeta {
+    pub name: Option<String>,
+    pub parent: Option<usize>,
+    pub enabled: bool,
+    pub shown: bool,
+    pub fg: Option<[u8; 3]>,
+    pub bg: Option<[u8; 3]>,
+    pub max_size: Option<(f64, f64)>,
+    pub height_lock: bool,
+    pub pos: Option<(f64, f64)>,
+    pub size: Option<(f64, f64)>,
+}
+
+impl Default for WidgetMeta {
+    fn default() -> Self {
+        WidgetMeta {
+            name: None,
+            parent: None,
+            enabled: true,
+            shown: true,
+            fg: None,
+            bg: None,
+            max_size: None,
+            height_lock: false,
+            pos: None,
+            size: None,
+        }
+    }
+}
+
+/// Deferred toplevel window action, sent from the first frame that sees it.
+#[derive(Clone, Copy, PartialEq)]
+pub enum ViewportAction {
+    Minimize,
+    Maximize,
+    Restore,
+}
+
 pub struct GuiState {
     pub widgets: Vec<Option<Kind>>,
+    /// Parallel metadata; entries created lazily by meta_of().
+    pub meta: std::collections::HashMap<usize, WidgetMeta>,
+    /// Window action requested by iconize()/maximize()/restore().
+    pub pending_action: Option<ViewportAction>,
+    /// Last seen client size (logical points) -- for frame.onResize(fn).
+    pub window_size: (f32, f32),
+    /// Last seen scale factor -- for frame.onDpiChanged(fn).
+    pub scale: f64,
+    /// frame.onResize(fn) -- fires when the window's logical size changes.
+    pub on_resize: Option<Value>,
+    /// frame.onDpiChanged(fn) -- fires when the scale factor changes.
+    pub on_dpi_changed: Option<Value>,
     pub queue: Vec<(Value, Vec<Value>, bool)>,
     pub idle: Option<Value>,
     pub idle_due: f64,
@@ -302,6 +412,12 @@ impl GuiState {
     pub fn new() -> Self {
         GuiState {
             widgets: Vec::new(),
+            meta: std::collections::HashMap::new(),
+            pending_action: None,
+            window_size: (0.0, 0.0),
+            scale: 1.0,
+            on_resize: None,
+            on_dpi_changed: None,
             queue: Vec::new(),
             idle: None,
             idle_due: 0.0,
@@ -332,6 +448,15 @@ impl GuiState {
 
     pub fn get_mut(&mut self, id: usize) -> Option<&mut Kind> {
         self.widgets.get_mut(id).and_then(|w| w.as_mut())
+    }
+
+    /// Metadata for a widget, creating the default entry on first use.
+    pub fn meta_of(&mut self, id: usize) -> &mut WidgetMeta {
+        self.meta.entry(id).or_default()
+    }
+
+    pub fn meta_get(&self, id: usize) -> WidgetMeta {
+        self.meta.get(&id).cloned().unwrap_or_default()
     }
 
     pub fn queue_call(&mut self, f: Value, args: Vec<Value>) {

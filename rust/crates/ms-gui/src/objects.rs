@@ -62,6 +62,21 @@ impl HostObj for GuiModule {
             "ALIGN_CENTER" => return Ok(Value::num(ALIGN_CENTER as f64)),
             "ALIGN_CENTER_VERTICAL" => return Ok(Value::num(ALIGN_CENTER_VERTICAL as f64)),
             "ALIGN_CENTER_HORIZONTAL" => return Ok(Value::num(ALIGN_CENTER_HORIZONTAL as f64)),
+            "CENTER" => return Ok(Value::num(CENTER as f64)),
+            "ALIGN_LEFT" => return Ok(Value::num(ALIGN_LEFT as f64)),
+            "ALIGN_RIGHT" => return Ok(Value::num(ALIGN_RIGHT as f64)),
+            "ALIGN_TOP" => return Ok(Value::num(ALIGN_TOP as f64)),
+            "ALIGN_BOTTOM" => return Ok(Value::num(ALIGN_BOTTOM as f64)),
+            "GROW" => return Ok(Value::num(GROW as f64)),
+            "SHAPED" => return Ok(Value::num(SHAPED as f64)),
+            "FIXED" => return Ok(Value::num(FIXED as f64)),
+            "BORDER_DEFAULT" => return Ok(Value::num(BORDER_DEFAULT as f64)),
+            "BORDER_NONE" => return Ok(Value::num(BORDER_NONE as f64)),
+            "PAD_S" => return Ok(Value::num(PAD_S as f64)),
+            "PAD_M" => return Ok(Value::num(PAD_M as f64)),
+            "PAD_L" => return Ok(Value::num(PAD_L as f64)),
+            "GAP" => return Ok(Value::num(GAP as f64)),
+            "SCALE" => return Ok(Value::num(SCALE)),
             _ => {}
         }
         if name == "__ms_init__" {
@@ -214,6 +229,11 @@ impl GuiMethod {
                         on_change: None,
                         on_enter: None,
                         pending_focus: false,
+                        max_len: 0,
+                        on_search: None,
+                        on_cancel: None,
+                        show_cancel: true,
+                        show_search: true,
                     })
                 });
                 Ok(wrap_widget(st, id))
@@ -243,6 +263,11 @@ impl GuiMethod {
                         undo_stack: Vec::new(),
                         redo_stack: Vec::new(),
                         last_edit: 0.0,
+                        style_bold: false,
+                        style_italic: false,
+                        style_underline: false,
+                        style_size: 12.0,
+                        text_colour: None,
                     })
                 });
                 Ok(wrap_widget(st, id))
@@ -291,7 +316,7 @@ impl GuiMethod {
                     }
                 }
                 let id = st_call(&st, |s| {
-                    s.add_widget(Kind::ListCtrl { cols, rows: vec![], sel: None, on_select: None, on_activate: None })
+                    s.add_widget(Kind::ListCtrl { cols, rows: vec![], sel: None, on_select: None, on_activate: None, on_col_click: None })
                 });
                 Ok(wrap_widget(st, id))
             }
@@ -318,6 +343,15 @@ impl GuiMethod {
                     id
                 });
                 Ok(wrap_widget(st, id))
+            }
+            "menu" => {
+                // Standalone menu (Python parity: gui.menu() -- for use as
+                // submenu or popup). Attach via menuBar.addMenu(menu).
+                let items = Rc::new(RefCell::new(Vec::new()));
+                Ok(Value::Foreign(Rc::new(MenuObj {
+                    items,
+                    title: String::new(),
+                })))
             }
             "menuBar" => Ok(Value::Foreign(Rc::new(MenuBarObj {
                 menus: Rc::new(RefCell::new(vec![])),
@@ -526,7 +560,7 @@ impl GuiMethod {
             }
             "image" | "bitmap" => {
                 let path = args.get(1).map(|v| v.display()).unwrap_or_default();
-                let id = st_call(&st, |s| s.add_widget(Kind::ImageWidget { path }));
+                let id = st_call(&st, |s| s.add_widget(Kind::ImageWidget { path, scale_mode: "normal".to_string() }));
                 Ok(wrap_widget(st, id))
             }
             "hyperlink" => {
@@ -695,10 +729,26 @@ impl GuiMethod {
                 });
                 Ok(Value::Null)
             }
-            "webView" => err(MsErr::new(
-                "E_GUI",
-                "webView is not available in the native Rust GUI (use htmlWindow for basic HTML)",
-            )),
+            "webView" => {
+                // The egui engine cannot render web content; the API surface
+                // (URL/history/events) works like Python's MSWebView and the
+                // widget area shows a notice.
+                let url = match args.first() {
+                    Some(v) if !matches!(v, Value::Null) => v.display(),
+                    _ => String::new(),
+                };
+                let id = st_call(&st, |s| {
+                    s.add_widget(Kind::WebView {
+                        title: url_host(&url),
+                        url: url.clone(),
+                        history: vec![url.clone()],
+                        idx: 0,
+                        on_loaded: None,
+                        on_navigate: None,
+                    })
+                });
+                Ok(wrap_widget(st, id))
+            }
             _ => err(MsErr::key(format!("gui has no function '{}'", name))),
         }
     }
@@ -724,7 +774,7 @@ impl GuiMethod {
                 st.borrow_mut().title = t;
                 Ok(Value::Null)
             }
-            "refresh" | "yield" | "processEvents" => Ok(Value::Null),
+            "refresh" | "yield" | "yield_" | "processEvents" => Ok(Value::Null),
             "after" => {
                 let f = args.get(1).cloned().unwrap_or(Value::Null);
                 st.borrow_mut().queue_call(f, vec![]);
@@ -1022,7 +1072,7 @@ impl WidgetMethod {
                 Some(Kind::DirPicker { path }) | Some(Kind::FilePicker { path, .. }) => {
                     Ok(Value::str(path.clone()))
                 }
-                Some(Kind::ImageWidget { path }) => Ok(Value::str(path.clone())),
+                Some(Kind::ImageWidget { path, .. }) => Ok(Value::str(path.clone())),
                 Some(Kind::Tree { sel, .. }) => match sel {
                     Some(p) => Ok(Value::str(p.clone())),
                     None => Ok(Value::Null),
@@ -1085,7 +1135,8 @@ impl WidgetMethod {
                 Some(k) => Ok(Value::str(get_text(k))),
                 None => err(MsErr::null("stale widget reference")),
             }),
-            "onClick" | "onChange" | "onChanged" | "onSelect" | "onActivate" => {
+            "onClick" | "onChange" | "onChanged" | "onSelect" | "onActivate"
+            | "onDoubleClick" => {
                 let f = args.first().cloned().unwrap_or(Value::Null);
                 let change = name == "onChange" || name == "onChanged";
                 st_call(&st, |s| {
@@ -1116,7 +1167,9 @@ impl WidgetMethod {
                             | Kind::Tree { on_select, on_activate, .. } => {
                                 if name == "onSelect" {
                                     *on_select = Some(f);
-                                } else if name == "onActivate" {
+                                } else if name == "onActivate" || name == "onDoubleClick" {
+                                    // double click == the activate event (wx
+                                    // EVT_LISTBOX_DCLICK parity)
                                     *on_activate = Some(f);
                                 }
                             }
@@ -1324,6 +1377,711 @@ impl WidgetMethod {
                 Some(Kind::GridView { cols, .. }) => Ok(Value::num(*cols as f64)),
                 _ => Ok(Value::num(0.0)),
             }),
+
+            // ==== widget base API (Python MSWidget/MSFrame parity) ====
+            "getName" => st_call(&st, |s| {
+                Ok(Value::str(s.meta_get(id).name.clone().unwrap_or_default()))
+            }),
+            "setName" => st_call(&st, |s| {
+                let n = args.first().map(|v| GuiState::label_of(v)).unwrap_or_default();
+                s.meta_of(id).name = Some(n);
+                Ok(Value::Null)
+            }),
+            "id" => Ok(Value::num(id as f64)),
+            "getParent" => {
+                let parent = st.borrow().meta_get(id).parent;
+                match parent {
+                    Some(p) => Ok(wrap_widget(st, p)),
+                    None => Ok(Value::Null),
+                }
+            }
+            "getPosition" => st_call(&st, |s| {
+                let pos = s.meta_get(id).pos.unwrap_or((0.0, 0.0));
+                let mut m = ms_core::value::MapT::new();
+                m.insert(Value::str("x"), Value::num(pos.0));
+                m.insert(Value::str("y"), Value::num(pos.1));
+                Ok(Value::map(m))
+            }),
+            "setPosition" => st_call(&st, |s| {
+                let x = num_arg(&args, 0, 0.0);
+                let y = num_arg(&args, 1, 0.0);
+                s.meta_of(id).pos = Some((x, y));
+                Ok(Value::Null)
+            }),
+            "getSize" => st_call(&st, |s| {
+                let sz = s.meta_get(id).size.unwrap_or((0.0, 0.0));
+                let mut m = ms_core::value::MapT::new();
+                m.insert(Value::str("width"), Value::num(sz.0));
+                m.insert(Value::str("height"), Value::num(sz.1));
+                Ok(Value::map(m))
+            }),
+            "setSize" => st_call(&st, |s| {
+                let w = num_arg(&args, 0, 0.0);
+                let h = num_arg(&args, 1, 0.0);
+                s.meta_of(id).size = Some((w, h));
+                Ok(Value::Null)
+            }),
+            "setMaxSize" => st_call(&st, |s| {
+                let w = num_arg(&args, 0, 0.0);
+                let h = num_arg(&args, 1, 0.0);
+                s.meta_of(id).max_size = Some((w, h));
+                Ok(Value::Null)
+            }),
+            "getHeightLock" => st_call(&st, |s| {
+                Ok(Value::num(s.meta_get(id).height_lock as i64 as f64))
+            }),
+            "setHeightLock" => st_call(&st, |s| {
+                let f = matches!(args.first(), Some(v) if v.truth());
+                s.meta_of(id).height_lock = f;
+                Ok(Value::Null)
+            }),
+            "setBackground" | "setBackgroundColour" => st_call(&st, |s| {
+                let r = num_arg(&args, 0, 0.0).clamp(0.0, 255.0) as u8;
+                let g = num_arg(&args, 1, 0.0).clamp(0.0, 255.0) as u8;
+                let b = num_arg(&args, 2, 0.0).clamp(0.0, 255.0) as u8;
+                s.meta_of(id).bg = Some([r, g, b]);
+                Ok(Value::Null)
+            }),
+            "setForeground" => st_call(&st, |s| {
+                let r = num_arg(&args, 0, 0.0).clamp(0.0, 255.0) as u8;
+                let g = num_arg(&args, 1, 0.0).clamp(0.0, 255.0) as u8;
+                let b = num_arg(&args, 2, 0.0).clamp(0.0, 255.0) as u8;
+                s.meta_of(id).fg = Some([r, g, b]);
+                Ok(Value::Null)
+            }),
+            "isShown" => st_call(&st, |s| {
+                Ok(Value::num(s.meta_get(id).shown as i64 as f64))
+            }),
+            "isEnabled" => st_call(&st, |s| {
+                Ok(Value::num(s.meta_get(id).enabled as i64 as f64))
+            }),
+            "setEnabled" => st_call(&st, |s| {
+                let f = matches!(args.first(), Some(v) if v.truth());
+                s.meta_of(id).enabled = f;
+                Ok(Value::Null)
+            }),
+            "isEditable" => st_call(&st, |s| match s.get(id) {
+                Some(Kind::TextField { .. }) => Ok(Value::num(1.0)),
+                Some(Kind::MultiText { read_only, .. }) => {
+                    Ok(Value::num((!*read_only) as i64 as f64))
+                }
+                Some(Kind::GridView { editable, .. }) => {
+                    Ok(Value::num(*editable as i64 as f64))
+                }
+                _ => Ok(Value::num(0.0)),
+            }),
+            "getTitle" => st_call(&st, |s| match s.get(id) {
+                Some(Kind::Panel { dialog: Some(d), .. }) => Ok(Value::str(d.title.clone())),
+                _ => Ok(Value::str(s.title.clone())),
+            }),
+            "createStatusBar" => st_call(&st, |s| {
+                let n = int_arg(&args, 0, 1).max(1) as usize;
+                s.status_fields = n;
+                s.status = vec![String::new(); n];
+                Ok(Value::Null)
+            }),
+            "setStatusText" => st_call(&st, |s| {
+                let txt = args.first().map(|v| GuiState::label_of(v)).unwrap_or_default();
+                let f = int_arg(&args, 1, 0).max(0) as usize;
+                if s.status_fields == 0 {
+                    s.status_fields = 1;
+                }
+                while s.status.len() <= f {
+                    s.status.push(String::new());
+                }
+                if f >= s.status_fields {
+                    s.status_fields = f + 1;
+                }
+                s.status[f] = txt;
+                Ok(Value::Null)
+            }),
+            "iconize" => st_call(&st, |s| {
+                s.pending_action = Some(crate::state::ViewportAction::Minimize);
+                Ok(Value::Null)
+            }),
+            "maximize" => st_call(&st, |s| {
+                s.pending_action = Some(crate::state::ViewportAction::Maximize);
+                Ok(Value::Null)
+            }),
+            "restore" => st_call(&st, |s| {
+                s.pending_action = Some(crate::state::ViewportAction::Restore);
+                Ok(Value::Null)
+            }),
+            "onResize" => st_call(&st, |s| {
+                let f = args.first().cloned().unwrap_or(Value::Null);
+                s.on_resize = if matches!(f, Value::Null) { None } else { Some(f) };
+                Ok(Value::Null)
+            }),
+            "onDpiChanged" => st_call(&st, |s| {
+                let f = args.first().cloned().unwrap_or(Value::Null);
+                s.on_dpi_changed = if matches!(f, Value::Null) { None } else { Some(f) };
+                Ok(Value::Null)
+            }),
+            "setToolBar" => st_call(&st, |s| {
+                if let Some(tid) = args.first().and_then(|v| obj_of(v)) {
+                    s.toolbar = Some(tid);
+                }
+                Ok(Value::Null)
+            }),
+            "destroy" => st_call(&st, |s| {
+                s.widgets.get_mut(id).map(|w| *w = None);
+                s.meta.remove(&id);
+                // Drop the widget from every sizer / container holding it.
+                for slot in s.widgets.iter_mut() {
+                    match slot {
+                        Some(Kind::BoxSizer { items, .. })
+                        | Some(Kind::GridSizer { items, .. }) => {
+                            items.retain(|it| it.widget != id);
+                        }
+                        Some(Kind::Tabs { pages, .. }) => {
+                            pages.retain(|p| *p != id);
+                        }
+                        Some(Kind::Splitter { first, second, .. }) => {
+                            if *first == Some(id) {
+                                *first = None;
+                            }
+                            if *second == Some(id) {
+                                *second = None;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                Ok(Value::Null)
+            }),
+            // Generic event binder: widget.on("click", fn) == widget.onClick(fn).
+            // Event names follow gui.py's _event_map().
+            "on" => st_call(&st, |s| {
+                let evname = args.first().map(|v| v.display()).unwrap_or_default();
+                let f = args.get(1).cloned().unwrap_or(Value::Null);
+                let f = if matches!(f, Value::Null) { None } else { Some(f) };
+                set_event_handler(s, id, &evname, f)
+            }),
+            "unbind" => st_call(&st, |s| {
+                let evname = args.first().map(|v| v.display()).unwrap_or_default();
+                clear_event_handler(s, id, &evname)
+            }),
+
+            // ==== list/choice API (Python MSListBox/MSChoice/MSComboBox) ====
+            "appendItem" => st_call(&st, |s| {
+                let t = args.first().map(|v| GuiState::label_of(v)).unwrap_or_default();
+                match s.get_mut(id) {
+                    Some(Kind::ListBox { items, .. }) | Some(Kind::Choice { items, .. }) => {
+                        items.push(t);
+                        Ok(Value::num((items.len() - 1) as f64))
+                    }
+                    Some(Kind::ListCtrl { rows, .. }) => {
+                        rows.push(vec![t]);
+                        Ok(Value::num((rows.len() - 1) as f64))
+                    }
+                    _ => Ok(Value::Null),
+                }
+            }),
+            "appendItems" => st_call(&st, |s| {
+                let mut vals: Vec<String> = Vec::new();
+                if let Some(Value::List(l)) = args.first() {
+                    for v in l.borrow().iter() {
+                        vals.push(v.display());
+                    }
+                }
+                match s.get_mut(id) {
+                    Some(Kind::ListBox { items, .. }) | Some(Kind::Choice { items, .. }) => {
+                        items.extend(vals);
+                        Ok(Value::Null)
+                    }
+                    Some(Kind::ListCtrl { rows, .. }) => {
+                        for t in vals {
+                            rows.push(vec![t]);
+                        }
+                        Ok(Value::Null)
+                    }
+                    _ => Ok(Value::Null),
+                }
+            }),
+            "delete" => st_call(&st, |s| {
+                let i = int_arg(&args, 0, -1);
+                match s.get_mut(id) {
+                    Some(Kind::ListBox { items, sel, .. }) => {
+                        if i >= 0 && (i as usize) < items.len() {
+                            items.remove(i as usize);
+                            if *sel == Some(i) {
+                                *sel = None;
+                            } else if let Some(x) = *sel {
+                                if x > i {
+                                    *sel = Some(x - 1);
+                                }
+                            }
+                        }
+                        Ok(Value::Null)
+                    }
+                    Some(Kind::Choice { items, sel, .. }) => {
+                        if i >= 0 && (i as usize) < items.len() && (i as usize) != *sel {
+                            items.remove(i as usize);
+                            if (i as usize) < *sel {
+                                *sel -= 1;
+                            }
+                        }
+                        Ok(Value::Null)
+                    }
+                    _ => Ok(Value::Null),
+                }
+            }),
+            "getCount" => st_call(&st, |s| match s.get(id) {
+                Some(Kind::ListBox { items, .. }) | Some(Kind::Choice { items, .. }) => {
+                    Ok(Value::num(items.len() as f64))
+                }
+                Some(Kind::ListCtrl { rows, .. }) => Ok(Value::num(rows.len() as f64)),
+                _ => Ok(Value::num(0.0)),
+            }),
+            "getString" => st_call(&st, |s| {
+                let i = int_arg(&args, 0, -1);
+                match s.get(id) {
+                    Some(Kind::ListBox { items, .. }) | Some(Kind::Choice { items, .. }) => {
+                        Ok(Value::str(items.get(i.max(0) as usize).cloned().unwrap_or_default()))
+                    }
+                    _ => Ok(Value::str("")),
+                }
+            }),
+            "getSelectedValue" => st_call(&st, |s| match s.get(id) {
+                Some(Kind::ListBox { items, sel, .. }) => match sel {
+                    Some(i) if (*i as usize) < items.len() => {
+                        Ok(Value::str(items[*i as usize].clone()))
+                    }
+                    _ => Ok(Value::Null),
+                },
+                Some(Kind::Choice { items, sel, .. }) => {
+                    Ok(items
+                        .get(*sel)
+                        .map(|t| Value::str(t.clone()))
+                        .unwrap_or(Value::Null))
+                }
+                _ => Ok(Value::Null),
+            }),
+            "getCell" => st_call(&st, |s| {
+                let r = int_arg(&args, 0, -1);
+                let c = int_arg(&args, 1, 0);
+                match s.get(id) {
+                    Some(Kind::ListCtrl { rows, .. }) => Ok(Value::str(
+                        rows.get(r.max(0) as usize)
+                            .and_then(|row| row.get(c.max(0) as usize))
+                            .cloned()
+                            .unwrap_or_default(),
+                    )),
+                    Some(Kind::GridView { cells, .. }) => Ok(Value::str(
+                        cells.get(r.max(0) as usize)
+                            .and_then(|row| row.get(c.max(0) as usize))
+                            .cloned()
+                            .unwrap_or_default(),
+                    )),
+                    _ => Ok(Value::str("")),
+                }
+            }),
+            "selectRow" => st_call(&st, |s| {
+                let r = int_arg(&args, 0, -1);
+                match s.get_mut(id) {
+                    Some(Kind::ListCtrl { sel, .. }) => {
+                        *sel = if r >= 0 { Some(r) } else { None };
+                        Ok(Value::Null)
+                    }
+                    Some(Kind::ListBox { sel, .. }) => {
+                        *sel = if r >= 0 { Some(r) } else { None };
+                        Ok(Value::Null)
+                    }
+                    _ => Ok(Value::Null),
+                }
+            }),
+            "onColumnClick" => st_call(&st, |s| {
+                let f = args.first().cloned().unwrap_or(Value::Null);
+                match s.get_mut(id) {
+                    Some(Kind::ListCtrl { on_col_click, .. }) => {
+                        *on_col_click = if matches!(f, Value::Null) { None } else { Some(f) };
+                        Ok(Value::Null)
+                    }
+                    _ => err(MsErr::ty("onColumnClick requires a listCtrl")),
+                }
+            }),
+
+            // ==== misc widget API ====
+            "getPageTitle" => st_call(&st, |s| match s.get(id) {
+                Some(Kind::Tabs { titles, .. }) => {
+                    let i = int_arg(&args, 0, 0);
+                    Ok(Value::str(titles.get(i.max(0) as usize).cloned().unwrap_or_default()))
+                }
+                _ => Ok(Value::str("")),
+            }),
+            "getSashPosition" => st_call(&st, |s| match s.get(id) {
+                Some(Kind::Splitter { sash, .. }) => Ok(Value::num(*sash as f64)),
+                _ => Ok(Value::num(0.0)),
+            }),
+            "isVertical" => st_call(&st, |s| match s.get(id) {
+                Some(Kind::StaticLine { vertical }) => Ok(Value::num(*vertical as i64 as f64)),
+                Some(Kind::Splitter { vertical, .. }) => Ok(Value::num(*vertical as i64 as f64)),
+                _ => Ok(Value::num(0.0)),
+            }),
+            "isIndeterminate" => st_call(&st, |s| match s.get(id) {
+                Some(Kind::Gauge { max, .. }) => Ok(Value::num((*max <= 0.0) as i64 as f64)),
+                _ => Ok(Value::num(0.0)),
+            }),
+            "setIndeterminate" => st_call(&st, |s| match s.get_mut(id) {
+                Some(Kind::Gauge { max, val }) => {
+                    // Python parity: range 0 == indeterminate (pulse mode)
+                    let f = matches!(args.first(), Some(v) if v.truth());
+                    if f {
+                        *max = 0.0;
+                    } else {
+                        if *max <= 0.0 {
+                            *max = 100.0;
+                        }
+                        *val = val.clamp(0.0, *max);
+                    }
+                    Ok(Value::Null)
+                }
+                _ => Ok(Value::Null),
+            }),
+            "addSpacer" => st_call(&st, |s| {
+                let size = num_arg(&args, 0, 0.0) as f32;
+                let sid = s.add_widget(Kind::Spacer { size });
+                match s.get_mut(id) {
+                    Some(Kind::BoxSizer { items, .. })
+                    | Some(Kind::GridSizer { items, .. }) => {
+                        items.push(SizerItem { widget: sid, proportion: 0, flags: 0, border: 0 });
+                    }
+                    _ => {}
+                }
+                Ok(Value::Null)
+            }),
+            "setScaleMode" => st_call(&st, |s| match s.get_mut(id) {
+                Some(Kind::ImageWidget { scale_mode, .. }) => {
+                    let m = args.first().map(|v| v.display()).unwrap_or_default();
+                    if ["normal", "stretch", "aspect_fit", "aspect_fill"].contains(&m.as_str()) {
+                        *scale_mode = m;
+                    }
+                    Ok(Value::Null)
+                }
+                _ => Ok(Value::Null),
+            }),
+            // scrolledWindow scroll rate: the egui engine scrolls by content
+            // size; the rate itself is not configurable. Accepted no-op.
+            "setScrollRate" => Ok(Value::Null),
+            // label word wrap: egui labels wrap to the available width.
+            "setWrap" => Ok(Value::Null),
+
+            // ==== text widget API (Python MSMultiText/MSRichText/MSScintilla) ====
+            "appendLine" => st_call(&st, |s| {
+                let t = args.first().map(|v| GuiState::label_of(v)).unwrap_or_default();
+                match s.get_mut(id) {
+                    Some(Kind::MultiText { text, .. }) => {
+                        if !text.is_empty() && !text.ends_with('\n') {
+                            text.push('\n');
+                        }
+                        text.push_str(&t);
+                        text.push('\n');
+                        Ok(Value::Null)
+                    }
+                    _ => Ok(Value::Null),
+                }
+            }),
+            "scrollToLine" => st_call(&st, |s| {
+                let line = int_arg(&args, 0, 0).max(0);
+                match s.get_mut(id) {
+                    Some(Kind::MultiText { text, sel_start, sel_end, pending_scroll, .. }) => {
+                        // Put the cursor at the line start, then scroll to it.
+                        let mut off = 0usize;
+                        for (i, l) in text.split('\n').enumerate() {
+                            if i == line as usize {
+                                break;
+                            }
+                            off += l.len() + 1;
+                        }
+                        *sel_start = off as i64;
+                        *sel_end = off as i64;
+                        *pending_scroll = true;
+                        Ok(Value::Null)
+                    }
+                    _ => Ok(Value::Null),
+                }
+            }),
+            "setLineText" => st_call(&st, |s| {
+                let line = int_arg(&args, 0, 0).max(0) as usize;
+                let new = args.get(1).map(|v| GuiState::label_of(v)).unwrap_or_default();
+                match s.get_mut(id) {
+                    Some(Kind::MultiText { text, .. }) => {
+                        let mut lines: Vec<String> =
+                            text.split('\n').map(|x| x.to_string()).collect();
+                        if lines.len() <= line {
+                            lines.resize(line + 1, String::new());
+                        }
+                        lines[line] = new;
+                        *text = lines.join("\n");
+                        Ok(Value::Null)
+                    }
+                    _ => Ok(Value::Null),
+                }
+            }),
+            "canUndo" => st_call(&st, |s| match s.get(id) {
+                Some(Kind::MultiText { undo_stack, .. }) => {
+                    Ok(Value::num(!undo_stack.is_empty() as i64 as f64))
+                }
+                _ => Ok(Value::num(0.0)),
+            }),
+            "canRedo" => st_call(&st, |s| match s.get(id) {
+                Some(Kind::MultiText { redo_stack, .. }) => {
+                    Ok(Value::num(!redo_stack.is_empty() as i64 as f64))
+                }
+                _ => Ok(Value::num(0.0)),
+            }),
+            "setLexer" => st_call(&st, |s| match s.get_mut(id) {
+                Some(Kind::MultiText { syntax, .. }) => {
+                    let name = args.first().map(|v| v.display()).unwrap_or_default();
+                    *syntax = if name.is_empty() { "text".to_string() } else { name };
+                    Ok(Value::Null)
+                }
+                _ => Ok(Value::Null),
+            }),
+            "applyMiniScriptHighlight" => st_call(&st, |s| match s.get_mut(id) {
+                Some(Kind::MultiText { syntax, .. }) => {
+                    *syntax = "miniscript".to_string();
+                    Ok(Value::Null)
+                }
+                _ => Ok(Value::Null),
+            }),
+            "applyBold" => st_call(&st, |s| match s.get_mut(id) {
+                Some(Kind::MultiText { style_bold, .. }) => {
+                    *style_bold = match args.first() {
+                        None | Some(Value::Null) => true,
+                        Some(v) => v.truth(),
+                    };
+                    Ok(Value::Null)
+                }
+                _ => Ok(Value::Null),
+            }),
+            "applyItalic" => st_call(&st, |s| match s.get_mut(id) {
+                Some(Kind::MultiText { style_italic, .. }) => {
+                    *style_italic = match args.first() {
+                        None | Some(Value::Null) => true,
+                        Some(v) => v.truth(),
+                    };
+                    Ok(Value::Null)
+                }
+                _ => Ok(Value::Null),
+            }),
+            "applyUnderline" => st_call(&st, |s| match s.get_mut(id) {
+                Some(Kind::MultiText { style_underline, .. }) => {
+                    *style_underline = match args.first() {
+                        None | Some(Value::Null) => true,
+                        Some(v) => v.truth(),
+                    };
+                    Ok(Value::Null)
+                }
+                _ => Ok(Value::Null),
+            }),
+            "setFontSize" => st_call(&st, |s| match s.get_mut(id) {
+                Some(Kind::MultiText { style_size, .. }) => {
+                    *style_size = num_arg(&args, 0, 12.0) as f32;
+                    Ok(Value::Null)
+                }
+                _ => Ok(Value::Null),
+            }),
+            "setTextColor" => st_call(&st, |s| match s.get_mut(id) {
+                Some(Kind::MultiText { text_colour, .. }) => {
+                    let r = num_arg(&args, 0, 0.0).clamp(0.0, 255.0) as u8;
+                    let g = num_arg(&args, 1, 0.0).clamp(0.0, 255.0) as u8;
+                    let b = num_arg(&args, 2, 0.0).clamp(0.0, 255.0) as u8;
+                    *text_colour = Some([r, g, b]);
+                    Ok(Value::Null)
+                }
+                _ => Ok(Value::Null),
+            }),
+            "getStyle" => st_call(&st, |s| match s.get(id) {
+                Some(Kind::MultiText {
+                    style_bold,
+                    style_italic,
+                    style_underline,
+                    style_size,
+                    ..
+                }) => {
+                    let mut m = ms_core::value::MapT::new();
+                    m.insert(Value::str("bold"), Value::num(*style_bold as i64 as f64));
+                    m.insert(Value::str("italic"), Value::num(*style_italic as i64 as f64));
+                    m.insert(Value::str("underline"), Value::num(*style_underline as i64 as f64));
+                    m.insert(Value::str("pointSize"), Value::num(*style_size as f64));
+                    Ok(Value::map(m))
+                }
+                _ => Ok(Value::Null),
+            }),
+            // ==== searchCtrl API (Python MSSearchCtrl) ====
+            "setMaxLength" => st_call(&st, |s| match s.get_mut(id) {
+                Some(Kind::TextField { max_len, .. }) => {
+                    *max_len = int_arg(&args, 0, 0);
+                    Ok(Value::Null)
+                }
+                _ => Ok(Value::Null),
+            }),
+            "getDescriptiveText" => st_call(&st, |s| match s.get(id) {
+                Some(Kind::TextField { hint, .. }) => Ok(Value::str(hint.clone())),
+                _ => Ok(Value::str("")),
+            }),
+            "showCancelButton" => st_call(&st, |s| match s.get_mut(id) {
+                Some(Kind::TextField { show_cancel, .. }) => {
+                    *show_cancel = match args.first() {
+                        None | Some(Value::Null) => true,
+                        Some(v) => v.truth(),
+                    };
+                    Ok(Value::Null)
+                }
+                _ => Ok(Value::Null),
+            }),
+            "showSearchButton" => st_call(&st, |s| match s.get_mut(id) {
+                Some(Kind::TextField { show_search, .. }) => {
+                    *show_search = match args.first() {
+                        None | Some(Value::Null) => true,
+                        Some(v) => v.truth(),
+                    };
+                    Ok(Value::Null)
+                }
+                _ => Ok(Value::Null),
+            }),
+            "onSearch" => st_call(&st, |s| match s.get_mut(id) {
+                Some(Kind::TextField { on_search, .. }) => {
+                    let f = args.first().cloned().unwrap_or(Value::Null);
+                    *on_search = if matches!(f, Value::Null) { None } else { Some(f) };
+                    Ok(Value::Null)
+                }
+                _ => err(MsErr::ty("onSearch requires a searchCtrl")),
+            }),
+            "onCancel" => st_call(&st, |s| match s.get_mut(id) {
+                Some(Kind::TextField { on_cancel, .. }) => {
+                    let f = args.first().cloned().unwrap_or(Value::Null);
+                    *on_cancel = if matches!(f, Value::Null) { None } else { Some(f) };
+                    Ok(Value::Null)
+                }
+                _ => err(MsErr::ty("onCancel requires a searchCtrl")),
+            }),
+
+            // ==== webView API (Python MSWebView; egui cannot render web
+            // content -- the URL/history/events work, the page area shows a
+            // notice) ====
+            "loadURL" => {
+                let (mut nav, mut load) = (None, None);
+                let _ = st_call(&st, |s| match s.get_mut(id) {
+                    Some(Kind::WebView { url, title, history, idx, on_navigate, on_loaded, .. }) => {
+                        let u = args.first().map(|v| v.display()).unwrap_or_default();
+                        *title = url_host(&u);
+                        history.truncate(*idx + 1);
+                        history.push(u.clone());
+                        *idx = history.len() - 1;
+                        *url = u.clone();
+                        nav = on_navigate.clone();
+                        load = on_loaded.clone();
+                        Ok(Value::Null)
+                    }
+                    _ => err(MsErr::ty("loadURL requires a webView")),
+                });
+                if let Some(f) = nav {
+                    st.borrow_mut().queue_call(f, vec![Value::str(
+                        args.first().map(|v| v.display()).unwrap_or_default(),
+                    )]);
+                }
+                if let Some(f) = load {
+                    st.borrow_mut().queue_call(f, vec![Value::str(
+                        st.borrow().get(id).map(|k| match k {
+                            Kind::WebView { url, .. } => url.clone(),
+                            _ => String::new(),
+                        }).unwrap_or_default(),
+                    )]);
+                }
+                Ok(Value::Null)
+            }
+            "reload" => {
+                let f = st.borrow().get(id).and_then(|k| match k {
+                    Kind::WebView { on_loaded, .. } => on_loaded.clone(),
+                    _ => None,
+                });
+                if let Some(f) = f {
+                    let u = st.borrow().get(id).map(|k| match k {
+                        Kind::WebView { url, .. } => url.clone(),
+                        _ => String::new(),
+                    }).unwrap_or_default();
+                    st.borrow_mut().queue_call(f, vec![Value::str(u)]);
+                }
+                Ok(Value::Null)
+            }
+            "goBack" => {
+                let mut loaded: Option<Value> = None;
+                let _ = st_call(&st, |s| match s.get_mut(id) {
+                    Some(Kind::WebView { url, history, idx, on_loaded, .. }) => {
+                        if *idx > 0 {
+                            *idx -= 1;
+                            *url = history[*idx].clone();
+                            loaded = on_loaded.clone();
+                        }
+                        Ok::<Value, Signal>(Value::Null)
+                    }
+                    _ => Ok(Value::Null),
+                });
+                if let Some(f) = loaded {
+                    let u = st.borrow().get(id).map(|k| match k {
+                        Kind::WebView { url, .. } => url.clone(),
+                        _ => String::new(),
+                    }).unwrap_or_default();
+                    st.borrow_mut().queue_call(f, vec![Value::str(u)]);
+                }
+                Ok(Value::Null)
+            }
+            "goForward" => {
+                let mut loaded: Option<Value> = None;
+                let _ = st_call(&st, |s| match s.get_mut(id) {
+                    Some(Kind::WebView { url, history, idx, on_loaded, .. }) => {
+                        if *idx + 1 < history.len() {
+                            *idx += 1;
+                            *url = history[*idx].clone();
+                            loaded = on_loaded.clone();
+                        }
+                        Ok::<Value, Signal>(Value::Null)
+                    }
+                    _ => Ok(Value::Null),
+                });
+                if let Some(f) = loaded {
+                    let u = st.borrow().get(id).map(|k| match k {
+                        Kind::WebView { url, .. } => url.clone(),
+                        _ => String::new(),
+                    }).unwrap_or_default();
+                    st.borrow_mut().queue_call(f, vec![Value::str(u)]);
+                }
+                Ok(Value::Null)
+            }
+            "canGoBack" => st_call(&st, |s| match s.get(id) {
+                Some(Kind::WebView { idx, .. }) => Ok(Value::num((*idx > 0) as i64 as f64)),
+                _ => Ok(Value::num(0.0)),
+            }),
+            "canGoForward" => st_call(&st, |s| match s.get(id) {
+                Some(Kind::WebView { idx, history, .. }) => {
+                    Ok(Value::num((*idx + 1 < history.len()) as i64 as f64))
+                }
+                _ => Ok(Value::num(0.0)),
+            }),
+            "onLoaded" => st_call(&st, |s| match s.get_mut(id) {
+                Some(Kind::WebView { on_loaded, .. }) => {
+                    let f = args.first().cloned().unwrap_or(Value::Null);
+                    *on_loaded = if matches!(f, Value::Null) { None } else { Some(f) };
+                    Ok(Value::Null)
+                }
+                _ => Ok(Value::Null),
+            }),
+            "onNavigate" => st_call(&st, |s| match s.get_mut(id) {
+                Some(Kind::WebView { on_navigate, .. }) => {
+                    let f = args.first().cloned().unwrap_or(Value::Null);
+                    *on_navigate = if matches!(f, Value::Null) { None } else { Some(f) };
+                    Ok(Value::Null)
+                }
+                _ => Ok(Value::Null),
+            }),
+            "stop" => Ok(Value::Null),
+            "runScript" => {
+                // No JS engine in the egui build; Python returns the result
+                // string, so return an empty one.
+                Ok(Value::str(""))
+            }
             "setMin" => {
                 let v = num_arg(&args, 0, 0.0);
                 st_call(&st, |s| match s.get_mut(id) {
@@ -1852,6 +2610,8 @@ impl WidgetMethod {
                             enabled: true,
                             tip,
                             sep: false,
+                            checkable: false,
+                            checked: false,
                         });
                         Ok(Value::num((tools.len() - 1) as f64))
                     }
@@ -1871,6 +2631,48 @@ impl WidgetMethod {
                     _ => Ok(Value::Null),
                 })
             }
+            // Python parity: MSBar.addCheckTool -- a checkable tool.
+            "addCheckTool" => st_call(&st, |s| match s.get_mut(id) {
+                Some(Kind::ToolBar { tools }) => {
+                    let label = args.first().map(|v| GuiState::label_of(v)).unwrap_or_default();
+                    let cb = args.get(1).cloned().unwrap_or(Value::Null);
+                    let tip = label.clone();
+                    tools.push(ToolDef {
+                        label,
+                        cb: if matches!(cb, Value::Null) { None } else { Some(cb) },
+                        enabled: true,
+                        tip,
+                        sep: false,
+                        checkable: true,
+                        checked: false,
+                    });
+                    Ok(Value::num((tools.len() - 1) as f64))
+                }
+                _ => err(MsErr::ty("addCheckTool requires a toolBar")),
+            }),
+            "getToolState" => st_call(&st, |s| match s.get(id) {
+                Some(Kind::ToolBar { tools }) => {
+                    let i = int_arg(&args, 0, -1).max(0) as usize;
+                    Ok(Value::num(
+                        tools.get(i).map(|t| t.checked).unwrap_or(false) as i64 as f64,
+                    ))
+                }
+                _ => Ok(Value::num(0.0)),
+            }),
+            "toggleTool" => st_call(&st, |s| match s.get_mut(id) {
+                Some(Kind::ToolBar { tools }) => {
+                    let i = int_arg(&args, 0, -1).max(0) as usize;
+                    if let Some(t) = tools.get_mut(i) {
+                        t.checked = match args.get(1) {
+                            None | Some(Value::Null) => !t.checked,
+                            Some(v) => v.truth(),
+                        };
+                    }
+                    Ok(Value::Null)
+                }
+                _ => Ok(Value::Null),
+            }),
+            "setToolBitmapSize" => Ok(Value::Null),
             "addSeparator" => st_call(&st, |s| match s.get_mut(id) {
                 Some(Kind::ToolBar { tools }) => {
                     tools.push(ToolDef {
@@ -1879,6 +2681,8 @@ impl WidgetMethod {
                         enabled: true,
                         tip: String::new(),
                         sep: true,
+                        checkable: false,
+                        checked: false,
                     });
                     Ok(Value::Null)
                 }
@@ -1946,7 +2750,7 @@ impl WidgetMethod {
             "setBitmap" => {
                 let p = args.first().map(|v| v.display()).unwrap_or_default();
                 st_call(&st, |s| match s.get_mut(id) {
-                    Some(Kind::ImageWidget { path }) => {
+                    Some(Kind::ImageWidget { path, .. }) => {
                         *path = p;
                         Ok(Value::Null)
                     }
@@ -1954,7 +2758,7 @@ impl WidgetMethod {
                 })
             }
             "getBitmap" => st_call(&st, |s| match s.get(id) {
-                Some(Kind::ImageWidget { path }) => Ok(Value::str(path.clone())),
+                Some(Kind::ImageWidget { path, .. }) => Ok(Value::str(path.clone())),
                 _ => Ok(Value::str("")),
             }),
             "getURL" => st_call(&st, |s| match s.get(id) {
@@ -2312,6 +3116,355 @@ impl HostObj for WidgetMethod {
 
 // ------------------------------------------------------------ menu bar ----
 
+
+// ---------------------------------------------------- generic event binder --
+
+enum HandlerSlot {
+    Click,
+    Change,
+    Enter,
+    Select,
+    Activate,
+    ColClick,
+    Search,
+    Cancel,
+    Close,
+    Resize,
+}
+
+fn slot_for(evname: &str) -> Option<HandlerSlot> {
+    Some(match evname {
+        "click" | "toggle" => HandlerSlot::Click,
+        "change" | "text" | "checkbox" | "radio" | "slider" | "spin"
+        | "selectChoice" | "selectCombo" | "notebookChanged" => HandlerSlot::Change,
+        "enter" => HandlerSlot::Enter,
+        "select" | "listItemSelected" | "treeSelChanged" => HandlerSlot::Select,
+        "activate" | "listItemActivated" | "treeItemActivated" => HandlerSlot::Activate,
+        "listColClick" => HandlerSlot::ColClick,
+        "search" => HandlerSlot::Search,
+        "cancel" => HandlerSlot::Cancel,
+        "close" => HandlerSlot::Close,
+        "size" => HandlerSlot::Resize,
+        _ => return None,
+    })
+}
+
+fn set_event_handler(s: &mut GuiState, id: usize, evname: &str, f: Option<Value>) -> Result<Value, Signal> {
+    let slot = match slot_for(evname) {
+        Some(sl) => sl,
+        None => {
+            // MultiText supports extra low-level events via its binds list.
+            if let Some(Kind::MultiText { binds, .. }) = s.get_mut(id) {
+                if let Some(f) = f {
+                    binds.retain(|(n, _)| n != evname);
+                    binds.push((evname.to_string(), f));
+                }
+                return Ok(Value::Null);
+            }
+            return Err(Signal::Err(MsErr::key(format!(
+                "event '{}' is not available in this engine",
+                evname
+            ))));
+        }
+    };
+    let k = match s.get_mut(id) {
+        Some(k) => k,
+        None => return Ok(Value::Null),
+    };
+    match slot {
+        HandlerSlot::Click => {
+            if let Kind::Button { on_click, .. } = k {
+                *on_click = f;
+            }
+        }
+        HandlerSlot::Change => match k {
+            Kind::TextField { on_change, .. }
+            | Kind::MultiText { on_change, .. }
+            | Kind::CheckBox { on_change, .. }
+            | Kind::Slider { on_change, .. }
+            | Kind::Spin { on_change, .. }
+            | Kind::DatePicker { on_change, .. }
+            | Kind::TimePicker { on_change, .. }
+            | Kind::Tabs { on_change, .. } => *on_change = f,
+            _ => {}
+        },
+        HandlerSlot::Enter => match k {
+            Kind::TextField { on_enter, .. } => *on_enter = f,
+            _ => {}
+        },
+        HandlerSlot::Select => match k {
+            Kind::ListBox { on_select, .. }
+            | Kind::ListCtrl { on_select, .. }
+            | Kind::Tree { on_select, .. }
+            | Kind::Choice { on_select, .. } => *on_select = f,
+            _ => {}
+        },
+        HandlerSlot::Activate => match k {
+            Kind::ListBox { on_activate, .. }
+            | Kind::ListCtrl { on_activate, .. }
+            | Kind::Tree { on_activate, .. } => *on_activate = f,
+            _ => {}
+        },
+        HandlerSlot::ColClick => match k {
+            Kind::ListCtrl { on_col_click, .. } => *on_col_click = f,
+            _ => {}
+        },
+        HandlerSlot::Search => match k {
+            Kind::TextField { on_search, .. } => *on_search = f,
+            _ => {}
+        },
+        HandlerSlot::Cancel => match k {
+            Kind::TextField { on_cancel, .. } => *on_cancel = f,
+            _ => {}
+        },
+        HandlerSlot::Close => {
+            s.on_close = f;
+        }
+        HandlerSlot::Resize => {
+            s.on_resize = f;
+        }
+    }
+    Ok(Value::Null)
+}
+
+fn clear_event_handler(s: &mut GuiState, id: usize, evname: &str) -> Result<Value, Signal> {
+    let slot = match slot_for(evname) {
+        Some(sl) => sl,
+        None => {
+            if let Some(Kind::MultiText { binds, .. }) = s.get_mut(id) {
+                binds.retain(|(n, _)| n != evname);
+            }
+            return Ok(Value::Null);
+        }
+    };
+    let k = match s.get_mut(id) {
+        Some(k) => k,
+        None => return Ok(Value::Null),
+    };
+    match slot {
+        HandlerSlot::Click => {
+            if let Kind::Button { on_click, .. } = k {
+                *on_click = None;
+            }
+        }
+        HandlerSlot::Change => match k {
+            Kind::TextField { on_change, .. }
+            | Kind::MultiText { on_change, .. }
+            | Kind::CheckBox { on_change, .. }
+            | Kind::Slider { on_change, .. }
+            | Kind::Spin { on_change, .. }
+            | Kind::DatePicker { on_change, .. }
+            | Kind::TimePicker { on_change, .. }
+            | Kind::Tabs { on_change, .. } => *on_change = None,
+            _ => {}
+        },
+        HandlerSlot::Enter => {
+            if let Kind::TextField { on_enter, .. } = k {
+                *on_enter = None;
+            }
+        }
+        HandlerSlot::Select => match k {
+            Kind::ListBox { on_select, .. }
+            | Kind::ListCtrl { on_select, .. }
+            | Kind::Tree { on_select, .. }
+            | Kind::Choice { on_select, .. } => *on_select = None,
+            _ => {}
+        },
+        HandlerSlot::Activate => match k {
+            Kind::ListBox { on_activate, .. }
+            | Kind::ListCtrl { on_activate, .. }
+            | Kind::Tree { on_activate, .. } => *on_activate = None,
+            _ => {}
+        },
+        HandlerSlot::ColClick => {
+            if let Kind::ListCtrl { on_col_click, .. } = k {
+                *on_col_click = None;
+            }
+        }
+        HandlerSlot::Search => {
+            if let Kind::TextField { on_search, .. } = k {
+                *on_search = None;
+            }
+        }
+        HandlerSlot::Cancel => {
+            if let Kind::TextField { on_cancel, .. } = k {
+                *on_cancel = None;
+            }
+        }
+        HandlerSlot::Close => {
+            s.on_close = None;
+        }
+        HandlerSlot::Resize => {
+            s.on_resize = None;
+        }
+    }
+    Ok(Value::Null)
+}
+
+fn url_host(u: &str) -> String {
+    let rest = u.split("://").nth(1).unwrap_or(u);
+    rest.split('/').next().unwrap_or("").to_string()
+}
+
+// ---------------------------------------------------------------- menus ----
+
+/// Script handle for a single menu (standalone via gui.menu(), or returned
+/// by menuBar.addMenu / menu.addSubMenu). Python parity: MSMenu.
+pub struct MenuObj {
+    pub items: Rc<RefCell<Vec<MenuItemDef>>>,
+    pub title: String,
+}
+
+fn menu_obj_of(v: &Value) -> Option<MenuObj> {
+    match v {
+        Value::Foreign(h) => h.as_any().downcast_ref::<MenuObj>().map(|m| MenuObj {
+            items: m.items.clone(),
+            title: m.title.clone(),
+        }),
+        _ => None,
+    }
+}
+
+impl HostObj for MenuObj {
+    fn type_name(&self) -> &'static str {
+        "menu"
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+
+    fn get_member(&self, _interp: &mut Interp, name: &str) -> Res {
+        let items = self.items.clone();
+        let title = self.title.clone();
+        match name {
+            "getTitle" => Ok(Value::str(title)),
+            "addItem" => Ok(crate::bridge::method("menu.addItem", move |_i, a| {
+                let raw = a.first().map(|v| GuiState::label_of(v)).unwrap_or_default();
+                let cb = a.get(1).cloned().unwrap_or(Value::Null);
+                let checkable = matches!(a.get(3), Some(v) if v.truth());
+                let (label, accel) = match raw.split_once('\t') {
+                    Some((l, c)) => (l.to_string(), Some(c.trim().to_string())),
+                    None => (raw, None),
+                };
+                let mut it = items.borrow_mut();
+                it.push(MenuItemDef {
+                    label,
+                    cb: if matches!(cb, Value::Null) { None } else { Some(cb) },
+                    sep: false,
+                    accel,
+                    checked: if checkable { Some(false) } else { None },
+                    enabled: true,
+                    sub: None,
+                });
+                Ok(Value::num((it.len() - 1) as f64))
+            })),
+            "appendItem" => Ok(crate::bridge::method("menu.appendItem", move |_i, a| {
+                let t = a.first().map(|v| GuiState::label_of(v)).unwrap_or_default();
+                let mut it = items.borrow_mut();
+                it.push(MenuItemDef {
+                    label: t,
+                    cb: None,
+                    sep: false,
+                    accel: None,
+                    checked: None,
+                    enabled: true,
+                    sub: None,
+                });
+                Ok(Value::num((it.len() - 1) as f64))
+            })),
+            "appendItems" => Ok(crate::bridge::method("menu.appendItems", move |_i, a| {
+                if let Some(Value::List(l)) = a.first() {
+                    let mut it = items.borrow_mut();
+                    for v in l.borrow().iter() {
+                        it.push(MenuItemDef {
+                            label: v.display(),
+                            cb: None,
+                            sep: false,
+                            accel: None,
+                            checked: None,
+                            enabled: true,
+                            sub: None,
+                        });
+                    }
+                }
+                Ok(Value::Null)
+            })),
+            "addSeparator" => Ok(crate::bridge::method("menu.addSeparator", move |_i, _a| {
+                items.borrow_mut().push(MenuItemDef {
+                    label: String::new(),
+                    cb: None,
+                    sep: true,
+                    accel: None,
+                    checked: None,
+                    enabled: true,
+                    sub: None,
+                });
+                Ok(Value::Null)
+            })),
+            "addSubMenu" => Ok(crate::bridge::method("menu.addSubMenu", move |_i, a| {
+                let t = a.first().map(|v| GuiState::label_of(v)).unwrap_or_default();
+                let sub = Rc::new(RefCell::new(Vec::new()));
+                items.borrow_mut().push(MenuItemDef {
+                    label: t.clone(),
+                    cb: None,
+                    sep: false,
+                    accel: None,
+                    checked: None,
+                    enabled: true,
+                    sub: Some(sub.clone()),
+                });
+                Ok(Value::Foreign(Rc::new(MenuObj {
+                    items: sub,
+                    title: t,
+                })))
+            })),
+            "checkItem" => Ok(crate::bridge::method("menu.checkItem", move |_i, a| {
+                let i = a.first().map(|v| v.as_num()).unwrap_or(-1.0).max(0.0) as usize;
+                let checked = match a.get(1) {
+                    None | Some(Value::Null) => true,
+                    Some(v) => v.truth(),
+                };
+                if let Some(item) = items.borrow_mut().get_mut(i) {
+                    item.checked = Some(checked);
+                }
+                Ok(Value::Null)
+            })),
+            "enableItem" => Ok(crate::bridge::method("menu.enableItem", move |_i, a| {
+                let i = a.first().map(|v| v.as_num()).unwrap_or(-1.0).max(0.0) as usize;
+                let enable = match a.get(1) {
+                    None | Some(Value::Null) => true,
+                    Some(v) => v.truth(),
+                };
+                if let Some(item) = items.borrow_mut().get_mut(i) {
+                    item.enabled = enable;
+                }
+                Ok(Value::Null)
+            })),
+            "isChecked" => Ok(crate::bridge::method("menu.isChecked", move |_i, a| {
+                let i = a.first().map(|v| v.as_num()).unwrap_or(-1.0).max(0.0) as usize;
+                Ok(Value::num(
+                    matches!(items.borrow().get(i).and_then(|x| x.checked), Some(true))
+                        as i64 as f64,
+                ))
+            })),
+            _ => err(MsErr::key(format!("menu has no member '{}'", name))),
+        }
+    }
+
+    fn set_member(&self, _interp: &mut Interp, _name: &str, _v: Value) -> Result<(), Signal> {
+        err(MsErr::key("menu members are methods"))
+    }
+
+    fn call(&self, _interp: &mut Interp, _args: Vec<Value>) -> Res {
+        err(MsErr::ty("menu is not callable"))
+    }
+
+    fn display(&self) -> String {
+        format!("<menu {}>", self.title)
+    }
+}
+
 pub struct MenuBarObj {
     pub menus: Rc<RefCell<Vec<MenuDef>>>,
 }
@@ -2331,8 +3484,25 @@ impl HostObj for MenuBarObj {
                 let menus = self.menus.clone();
                 move |_i, a| {
                     let title = a.first().map(|v| GuiState::label_of(v)).unwrap_or_default();
-                    menus.borrow_mut().push(MenuDef { title, items: vec![] });
-                    Ok(Value::Null)
+                    // A standalone gui.menu() handle may be passed instead of
+                    // a title (Python parity: MSMenuBar.addMenu(title)).
+                    if let Some(mo) = a.first().and_then(|v| menu_obj_of(v)) {
+                        menus.borrow_mut().push(MenuDef {
+                            title: mo.title.clone(),
+                            items: mo.items.clone(),
+                        });
+                        return Ok(Value::Null);
+                    }
+                    let items = Rc::new(std::cell::RefCell::new(Vec::new()));
+                    menus.borrow_mut().push(MenuDef {
+                        title: title.clone(),
+                        items: items.clone(),
+                    });
+                    // Return the menu handle (Python parity: returns MSMenu)
+                    Ok(Value::Foreign(Rc::new(MenuObj {
+                        items,
+                        title,
+                    })))
                 }
             })),
             "addItem" => Ok(crate::bridge::method("menuBar.addItem", {
@@ -2347,11 +3517,14 @@ impl HostObj for MenuBarObj {
                     };
                     let mut ms = menus.borrow_mut();
                     if let Some(m) = ms.iter_mut().find(|m| m.title == menu) {
-                        m.items.push(MenuItemDef {
+                        m.items.borrow_mut().push(MenuItemDef {
                             label,
                             cb: if matches!(cb, Value::Null) { None } else { Some(cb) },
                             sep: false,
                             accel,
+                            checked: None,
+                            enabled: true,
+                            sub: None,
                         });
                     }
                     Ok(Value::Null)
@@ -2363,11 +3536,71 @@ impl HostObj for MenuBarObj {
                     let menu = a.first().map(|v| v.display()).unwrap_or_default();
                     let mut ms = menus.borrow_mut();
                     if let Some(m) = ms.iter_mut().find(|m| m.title == menu) {
-                        m.items.push(MenuItemDef { label: String::new(), cb: None, sep: true, accel: None });
+                        m.items.borrow_mut().push(MenuItemDef {
+                            label: String::new(),
+                            cb: None,
+                            sep: true,
+                            accel: None,
+                            checked: None,
+                            enabled: true,
+                            sub: None,
+                        });
                     }
                     Ok(Value::Null)
                 }
             })),
+            "checkItem" => {
+                let menus = self.menus.clone();
+                Ok(crate::bridge::method("menuBar.checkItem", move |_i, a| {
+                // (menu_title, item_index, checked) -- python parity: wx.Menu.Check
+                let menu = a.first().map(|v| v.display()).unwrap_or_default();
+                let i = a.get(1).map(|v| v.as_num()).unwrap_or(-1.0).max(0.0) as usize;
+                let checked = match a.get(2) {
+                    None | Some(Value::Null) => true,
+                    Some(v) => v.truth(),
+                };
+                let mut ms = menus.borrow_mut();
+                if let Some(m) = ms.iter_mut().find(|m| m.title == menu) {
+                    if let Some(item) = m.items.borrow_mut().get_mut(i) {
+                        item.checked = Some(checked);
+                    }
+                }
+                Ok(Value::Null)
+            }))
+            }
+            "enableItem" => {
+                let menus = self.menus.clone();
+                Ok(crate::bridge::method("menuBar.enableItem", move |_i, a| {
+                let menu = a.first().map(|v| v.display()).unwrap_or_default();
+                let i = a.get(1).map(|v| v.as_num()).unwrap_or(-1.0).max(0.0) as usize;
+                let enable = match a.get(2) {
+                    None | Some(Value::Null) => true,
+                    Some(v) => v.truth(),
+                };
+                let mut ms = menus.borrow_mut();
+                if let Some(m) = ms.iter_mut().find(|m| m.title == menu) {
+                    if let Some(item) = m.items.borrow_mut().get_mut(i) {
+                        item.enabled = enable;
+                    }
+                }
+                Ok(Value::Null)
+            }))
+            }
+            "isChecked" => {
+                let menus = self.menus.clone();
+                Ok(crate::bridge::method("menuBar.isChecked", move |_i, a| {
+                let menu = a.first().map(|v| v.display()).unwrap_or_default();
+                let i = a.get(1).map(|v| v.as_num()).unwrap_or(-1.0).max(0.0) as usize;
+                let ms = menus.borrow();
+                Ok(Value::num(
+                    matches!(
+                        ms.iter().find(|m| m.title == menu)
+                            .and_then(|m| m.items.borrow().get(i).and_then(|x| x.checked)),
+                        Some(true)
+                    ) as i64 as f64,
+                ))
+            }))
+            }
             _ => err(MsErr::key(format!("menuBar has no member '{}'", name))),
         }
     }

@@ -13,9 +13,6 @@
 //!
 //! Run: cargo test -p ms-gui
 
-use ms_core::interp::Interp;
-use ms_core::value::Value;
-use std::collections::BTreeSet;
 
 fn repo_root() -> std::path::PathBuf {
     // tests/ -> crates/ms-gui -> crates -> rust -> repo root
@@ -118,6 +115,21 @@ fn python_gui_api() -> BTreeSet<String> {
         out.remove("class");
     }
     out
+}
+
+/// Resolve `gui.<name>(args)` the way the interpreter does (get_member ->
+/// call the bound method) and return the created widget, if any.
+fn call_ctor(gui: &Value, it: &mut Interp, name: &str, args: Vec<Value>) -> Option<Value> {
+    match gui {
+        Value::Foreign(h) => match h.get_member(it, name) {
+            Ok(m) => match m {
+                Value::Foreign(mh) => mh.call(it, args).ok(),
+                other => Some(other.clone()),
+            },
+            Err(_) => None,
+        },
+        _ => None,
+    }
 }
 
 /// Strip MiniScript comments (`// ...`) so names in prose don't count.
@@ -297,4 +309,156 @@ fn every_script_method_exists_in_rust_gui() {
             missing.join(", ")
         );
     }
+}
+// Tier 3: FULL API parity -- every public method of every MS* class in
+// gui.py must exist on the corresponding Rust widget, and every public
+// module function / constant must resolve on the gui module. Probes call
+// each member with dummy null arguments: any error other than
+// "no method/member/function" proves the name is implemented (arity and
+// type errors are fine -- the point is that the dispatch knows the name).
+//
+// Keep this table in sync with gui.py when adding widgets.
+
+use ms_core::interp::Interp;
+use ms_core::value::Value;
+use std::collections::BTreeSet;
+
+/// class -> (how to construct it headlessly, its gui.py method names)
+
+
+/// class -> (headless constructor or None for app, gui.py method names)
+type Ctor = Option<fn(&Value, &mut Interp) -> Option<Value>>;
+
+static WIDGET_TABLE: &[(&str, Ctor, &[&str])] = &[
+    ("MSApp", None, &["callAfter", "exit", "onIdle", "quit", "run", "yield_"]),
+    ("MSBitmap", Some(|gui, it| call_ctor(gui, it, "bitmap", vec![Value::Null, Value::str("x.png")])), &["getBitmap", "setBitmap", "setScaleMode"]),
+    ("MSButton", Some(|gui, it| call_ctor(gui, it, "button", vec![Value::Null, Value::str("b")])), &["getLabel", "getValue", "onClick", "setLabel"]),
+    ("MSCalendar", Some(|gui, it| call_ctor(gui, it, "calendar", vec![Value::Null])), &["getDate", "setDate"]),
+    ("MSCheckBox", Some(|gui, it| call_ctor(gui, it, "checkBox", vec![Value::Null, Value::str("c")])), &["getLabel", "getValue", "onClick", "setLabel", "setValue"]),
+    ("MSChoice", Some(|gui, it| call_ctor(gui, it, "choice", vec![Value::Null])), &["appendItem", "appendItems", "clear", "getCount", "getItems", "getSelectedValue", "getSelection", "getString", "onSelect", "setSelection"]),
+    ("MSComboBox", Some(|gui, it| call_ctor(gui, it, "comboBox", vec![Value::Null])), &["appendItem", "appendItems", "clear", "delete", "getCount", "getItems", "getSelection", "getString", "getValue", "onChange", "onSelect", "setSelection", "setValue"]),
+    ("MSDatePicker", Some(|gui, it| call_ctor(gui, it, "datePicker", vec![Value::Null])), &["getRange", "getValue", "onChange", "setRange", "setValue"]),
+    ("MSDialog", Some(|gui, it| call_ctor(gui, it, "dialog", vec![Value::Null, Value::str("d")])), &["endModal", "fit", "setPanel", "setTitle", "showModal"]),
+    ("MSDirPicker", Some(|gui, it| call_ctor(gui, it, "dirPicker", vec![Value::Null])), &["getPath"]),
+    ("MSFontPicker", Some(|gui, it| call_ctor(gui, it, "fontPicker", vec![Value::Null])), &["getSelectedFont"]),
+    ("MSFrame", Some(|gui, it| call_ctor(gui, it, "frame", vec![Value::str("f"), Value::num(300.0), Value::num(200.0)])), &["center", "close", "createStatusBar", "destroy", "fit", "getTitle", "iconize", "maximize", "onClose", "onDpiChanged", "onResize", "restore", "setMaxSize", "setMenuBar", "setPanel", "setStatusText", "setTitle", "setToolBar", "showModal"]),
+    ("MSGauge", Some(|gui, it| call_ctor(gui, it, "gauge", vec![Value::Null])), &["getRange", "getValue", "pulse", "setRange", "setValue"]),
+    ("MSGrid", Some(|gui, it| call_ctor(gui, it, "grid", vec![Value::Null, Value::num(2.0), Value::num(2.0)])), &["appendCol", "appendRow", "clear", "deleteCol", "deleteRow", "getCellValue", "getColLabel", "getCols", "getRowLabel", "getRows", "insertRow", "loadFromMap", "onCellChange", "onCellSelect", "setCell", "setCellColour", "setCellTextColour", "setColFormatFloat", "setColFormatNumber", "setColLabel", "setColSize", "setEditable", "setGridLineColour", "setRowLabel", "setRowSize", "showColLabels", "showRowLabels", "toMap"]),
+    ("MSHtmlWindow", Some(|gui, it| call_ctor(gui, it, "htmlWindow", vec![Value::Null, Value::str("<p>x</p>")])), &["appendPage", "clear", "loadFile", "setPage", "toHtml"]),
+    ("MSImage", Some(|gui, it| call_ctor(gui, it, "image", vec![Value::Null])), &["setBitmap"]),
+    ("MSListBox", Some(|gui, it| call_ctor(gui, it, "listBox", vec![Value::Null])), &["appendItem", "appendItems", "clear", "delete", "getCount", "getItems", "getSelectedValue", "getSelection", "getString", "onDoubleClick", "onSelect", "setSelection"]),
+    ("MSListCtrl", Some(|gui, it| call_ctor(gui, it, "listCtrl", vec![Value::Null])), &["addColumn", "addRow", "clear", "deleteRow", "getCell", "getColumnCount", "getRowCount", "getSelectedRow", "onActivate", "onColumnClick", "onSelect", "selectRow", "setCell"]),
+    ("MSMenu", Some(|gui, it| call_ctor(gui, it, "menu", vec![])), &["addItem", "addSeparator", "addSubMenu", "checkItem", "enableItem", "getTitle", "isChecked"]),
+    ("MSMenuBar", Some(|gui, it| call_ctor(gui, it, "menuBar", vec![Value::Null])), &["addItem", "addMenu", "addSeparator", "checkItem", "enableItem", "isChecked"]),
+    ("MSMultilineText", Some(|gui, it| call_ctor(gui, it, "multilineText", vec![Value::Null, Value::str("")])), &["appendLine", "getLineCount", "getLineText", "getSelectionRange", "scrollToLine", "setLineText", "setSelectionRange"]),
+    ("MSNoteBook", Some(|gui, it| call_ctor(gui, it, "notebook", vec![Value::Null])), &["addPage", "getPageCount", "getPageTitle", "getSelection", "onChanged", "removePage", "setPageTitle", "setSelection"]),
+    ("MSPanel", Some(|gui, it| call_ctor(gui, it, "panel", vec![Value::Null])), &["clear", "setBackgroundColour", "setSizer"]),
+    ("MSProgressBar", Some(|gui, it| call_ctor(gui, it, "progressBar", vec![Value::Null])), &["getRange", "getValue", "isIndeterminate", "pulse", "setIndeterminate", "setRange", "setValue"]),
+    ("MSRadioButton", Some(|gui, it| call_ctor(gui, it, "radioButton", vec![Value::Null, Value::str("r")])), &["getLabel", "getValue", "onClick", "setLabel", "setValue"]),
+    ("MSRichText", Some(|gui, it| call_ctor(gui, it, "richText", vec![Value::Null, Value::str("")])), &["appendText", "applyBold", "applyItalic", "applyUnderline", "clear", "getInsertionPoint", "getStyle", "getText", "getValue", "isEditable", "onChange", "selectAll", "setEditable", "setFontSize", "setInsertionPoint", "setText", "setTextColor", "setValue"]),
+    ("MSScintilla", Some(|gui, it| call_ctor(gui, it, "scintillaEditor", vec![Value::Null, Value::str("")])), &["appendText", "applyMiniScriptHighlight", "canRedo", "canUndo", "clear", "clearAll", "copy", "cut", "getCurrentLine", "getInsertionPoint", "getLineCount", "getLineText", "getRange", "getReadOnly", "getSelectionRange", "getText", "getValue", "gotoLine", "onChange", "paste", "redo", "selectAll", "setInsertionPoint", "setLexer", "setLineNumbers", "setReadOnly", "setSelectionRange", "setTabWidth", "setText", "setValue", "setWrapMode", "undo"]),
+    ("MSScrolledWindow", Some(|gui, it| call_ctor(gui, it, "scrolledWindow", vec![Value::Null])), &["setScrollRate", "setSizer"]),
+    ("MSSearchCtrl", Some(|gui, it| call_ctor(gui, it, "searchCtrl", vec![Value::Null, Value::str("")])), &["getDescriptiveText", "onCancel", "onSearch", "setDescriptiveText", "setMaxLength", "showCancelButton", "showSearchButton"]),
+    ("MSSizer", Some(|gui, it| call_ctor(gui, it, "boxSizer", vec![Value::Null])), &["add", "addSpacer", "addStretchSpacer", "clear", "layout"]),
+    ("MSSplitter", Some(|gui, it| call_ctor(gui, it, "splitter", vec![Value::Null])), &["getSashPosition", "setSashPosition", "splitHorizontally", "splitVertically"]),
+    ("MSStaticLine", Some(|gui, it| call_ctor(gui, it, "staticLine", vec![Value::Null])), &["isVertical"]),
+    ("MSTextField", Some(|gui, it| call_ctor(gui, it, "textField", vec![Value::Null, Value::str("t")])), &["appendText", "clear", "getInsertionPoint", "getRange", "getSelectionRange", "getText", "getValue", "isEditable", "onChange", "onEnter", "selectAll", "setEditable", "setInsertionPoint", "setSelectionRange", "setText", "setValue"]),
+    ("MSTimePicker", Some(|gui, it| call_ctor(gui, it, "timePicker", vec![Value::Null])), &["getValue", "onChange", "setValue"]),
+    ("MSToolBar", Some(|gui, it| call_ctor(gui, it, "toolBar", vec![Value::Null])), &["addCheckTool", "addSeparator", "addTool", "enableTool", "getToolState", "setToolBitmapSize", "toggleTool"]),
+    ("MSTreeCtrl", Some(|gui, it| call_ctor(gui, it, "treeCtrl", vec![Value::Null])), &["addItem", "clear", "collapseAll", "expandAll", "getSelection", "onActivate", "onSelect"]),
+    ("MSWebView", Some(|gui, it| call_ctor(gui, it, "webView", vec![Value::str("https://x/")])), &["canGoBack", "canGoForward", "getTitle", "getURL", "goBack", "goForward", "loadURL", "onLoaded", "onNavigate", "reload", "runScript", "setEditable", "setPage", "stop"]),
+];
+
+#[test]
+fn every_python_widget_api_implemented_in_rust() {
+    let _py_api = python_gui_api();
+    let interp = Interp::new();
+    ms_gui::install(
+        &mut interp.borrow_mut(),
+        vec!["msrun".into(), "parity".into()],
+    );
+    let gui_mod = {
+        let it = interp.borrow();
+        it.native_modules.get("gui").cloned()
+    }
+    .expect("gui module installed");
+
+    // app is a member object, not a factory call
+    let app_obj = match &gui_mod {
+        Value::Foreign(h) => h.get_member(&mut interp.borrow_mut(), "app").ok(),
+        _ => None,
+    };
+
+    let mut missing = Vec::new();
+    let mut probed = 0usize;
+    for (cls, ctor, methods) in WIDGET_TABLE {
+        let recv = match ctor {
+            Some(make) => {
+                let mut it = interp.borrow_mut();
+                make(&gui_mod, &mut it)
+            }
+            None => app_obj.clone(),
+        };
+        let Some(w) = recv else {
+            missing.push(format!("{}: constructor failed", cls));
+            continue;
+        };
+        for m in methods.iter() {
+            if SKIP.contains(m) {
+                continue;
+            }
+            probed += 1;
+            let mut it = interp.borrow_mut();
+            if name_missing(&mut it, &w, m) {
+                missing.push(format!("{}.{}", cls, m));
+            }
+        }
+    }
+    if !missing.is_empty() {
+        panic!(
+            "Python gui API not implemented in the Rust engine ({} of {} probed names missing):\n{}",
+            missing.len(),
+            probed,
+            missing.join("\n")
+        );
+    }
+}
+
+#[test]
+fn every_python_constant_implemented_in_rust() {
+    let py_api = python_gui_api();
+    let interp = Interp::new();
+    ms_gui::install(&mut interp.borrow_mut(), vec!["msrun".into(), "parity".into()]);
+    let gui_mod = {
+        let it = interp.borrow();
+        it.native_modules.get("gui").cloned()
+    }
+    .expect("gui module installed");
+    let consts: Vec<String> = py_api
+        .iter()
+        .filter(|n| n.chars().all(|c| c.is_ascii_uppercase() || c == '_') && !n.starts_with('_') && *n != "CLASS")
+        .cloned()
+        .collect();
+    let mut missing = Vec::new();
+    for c in &consts {
+        let known = match &gui_mod {
+            Value::Foreign(h) => {
+                let mut it = interp.borrow_mut();
+                match h.get_member(&mut it, c) {
+                    Ok(_) => true,
+                    Err(ms_core::error::Signal::Err(e)) => !is_missing_msg(&e.msg),
+                    Err(_) => true,
+                }
+            }
+            _ => false,
+        };
+        if !known {
+            missing.push(c.clone());
+        }
+    }
+    assert!(
+        missing.is_empty(),
+        "Python gui constants not implemented in Rust: {}",
+        missing.join(", ")
+    );
 }
