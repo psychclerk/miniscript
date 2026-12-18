@@ -1219,8 +1219,15 @@ impl WidgetMethod {
                     None => return err(MsErr::ty("sizer.add requires a widget")),
                 };
                 let proportion = int_arg(&args, 1, 0);
-                let flags = int_arg(&args, 2, 0);
+                let mut flags = int_arg(&args, 2, 0);
                 let border = int_arg(&args, 3, 0);
+                // Ergonomic default: a border with no explicit side flags
+                // applies to all four sides, so scripts write
+                // add(w, 1, gui.EXPAND, 4) instead of
+                // add(w, 1, gui.EXPAND + gui.ALL, 4).
+                if border > 0 && flags & (LEFT | RIGHT | TOP | BOTTOM) == 0 {
+                    flags |= ALL;
+                }
                 st_call(&st, |s| match s.get_mut(id) {
                     Some(Kind::BoxSizer { items, .. }) | Some(Kind::GridSizer { items, .. }) => {
                         items.push(SizerItem { widget: wid, proportion, flags, border });

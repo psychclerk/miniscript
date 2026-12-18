@@ -3354,8 +3354,14 @@ class MSSizer:
             w = widget._wx
         else:
             w = widget
-        self._wx.Add(w, int(as_num(proportion)),
-                     int(as_num(flag)), scaled_px(int(as_num(border))))
+        flag = int(as_num(flag))
+        border = int(as_num(border))
+        # Ergonomic default: a border with no explicit side flags applies to
+        # all four sides, so scripts write add(w, 1, gui.EXPAND, 4) instead
+        # of add(w, 1, gui.EXPAND + gui.ALL, 4).
+        if border > 0 and not (flag & _SIDE_FLAGS):
+            flag |= ALL
+        self._wx.Add(w, proportion, flag, scaled_px(border))
         # Re-run the layout after every add: children added after their
         # container was laid out (the common script pattern -- e.g. notebook
         # pages filled after nb.addPage, buttons added after
@@ -4274,6 +4280,10 @@ SHAPED                = 0x4000
 FIXED                 = 0x8000
 BORDER_DEFAULT        = 0x0000
 BORDER_NONE           = 0x0040
+
+
+# Side-bit mask used by MSSizer.add's border default (see above).
+_SIDE_FLAGS = LEFT | RIGHT | TOP | BOTTOM
 
 
 if _WX_AVAILABLE:
