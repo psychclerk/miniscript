@@ -1638,6 +1638,18 @@ class MSListBox(MSWidget):
     def onSelect(self, fn):
         self._bind_evt(wx.EVT_LISTBOX, "select", fn)
 
+    # Consistent selection vocabulary (same names on every selection
+    # widget): getValue/setValue select by value, onChange is onSelect.
+    getValue = getSelectedValue
+
+    def setValue(self, v):
+        if isinstance(v, int) or (isinstance(v, float) and as_num(v) == int(as_num(v))):
+            self.setSelection(int(as_num(v, -1)))
+        else:
+            self._wx.SetStringSelection(as_str(v))
+
+    onChange = onSelect
+
     def onDoubleClick(self, fn):
         self._bind_evt(wx.EVT_LISTBOX_DCLICK, "doubleClick", fn)
 
@@ -1668,6 +1680,17 @@ class MSChoice(MSWidget):
 
     def getItems(self):
         return MSList([self._wx.GetString(i) for i in range(self._wx.GetCount())])
+
+    # Consistent selection vocabulary (see MSListBox).
+    getValue = getSelectedValue
+
+    def setValue(self, v):
+        if isinstance(v, int) or (isinstance(v, float) and as_num(v) == int(as_num(v))):
+            self.setSelection(int(as_num(v, -1)))
+        else:
+            self._wx.SetStringSelection(as_str(v))
+
+    onChange = onSelect
 
     def onSelect(self, fn):     self._bind_evt(wx.EVT_CHOICE, "selectChoice", fn)
 
@@ -1836,6 +1859,13 @@ class MSListCtrl(MSWidget):
     def onSelect(self, fn):
         self._bind_evt(wx.EVT_LIST_ITEM_SELECTED, "listItemSelected", fn)
 
+    # Consistent selection vocabulary: getSelection/setSelection are the
+    # uniform index-based names on every selection widget; onChange is the
+    # uniform change event.
+    getSelection = getSelectedRow
+    setSelection = selectRow
+    onChange = onSelect
+
     def onActivate(self, fn):
         self._bind_evt(wx.EVT_LIST_ITEM_ACTIVATED, "listItemActivated", fn)
 
@@ -1871,6 +1901,16 @@ class MSTreeCtrl(MSWidget):
 
     def expandAll(self):        self._wx.ExpandAll()
     def collapseAll(self):      self._wx.CollapseAll()
+
+    # Consistent selection vocabulary: appendItem is the uniform add-item
+    # name (addItem is the wx-historic alias), getCount counts every item
+    # (wx TreeCtrl.GetCount, roots included), onSelect/onChange both bind
+    # the selection event.
+    appendItem = addItem
+
+    def getCount(self):         return self._wx.GetCount()
+
+    def onChange(self, fn):     self.onSelect(fn)
 
     def _resolve(self, path):
         item = self._wx.GetRootItem()
@@ -2058,6 +2098,10 @@ class MSNoteBook(MSWidget):
 
     def onChanged(self, fn):
         self._bind_evt(wx.EVT_NOTEBOOK_PAGE_CHANGED, "notebookChanged", fn)
+
+    # Consistent selection vocabulary: every selection widget answers to
+    # both onSelect and onChange.
+    onChange = onChanged
 
 
 MSTabs = MSNoteBook
@@ -4261,6 +4305,12 @@ GAP   = 12
 # ===========================================================================
 # Sizer flag constants
 # ===========================================================================
+
+# Sizer proportion (not a wx flag -- the same in every engine):
+# gui.NONE keeps the widget at its natural size along the sizer's major
+# axis; gui.STRETCH shares the remaining space (proportion 1).
+NONE                  = 0
+STRETCH               = 1
 
 EXPAND                = 0x0001
 ALL                   = 0x0004 | 0x0008 | 0x0010 | 0x0020

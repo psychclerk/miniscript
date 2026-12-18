@@ -6,6 +6,10 @@ use std::rc::Rc;
 
 pub const EXPAND: i64 = 1;
 pub const ALL: i64 = 2;
+// Sizer proportions, so scripts write add(w, gui.STRETCH, gui.EXPAND,
+// gui.PAD_S) instead of raw numbers (0 / 1).
+pub const NONE: i64 = 0;
+pub const STRETCH: i64 = 1;
 pub const LEFT: i64 = 4;
 pub const RIGHT: i64 = 8;
 pub const TOP: i64 = 16;

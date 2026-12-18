@@ -72,6 +72,10 @@ _WIDGET_FACTORIES = (
 class MockGui:
     EXPAND = 1
     ALL = 2
+    # Sizer proportions (named constants, same in both engines).
+    NONE = 0
+    STRETCH = 1
+    GAP = 12
     LEFT = 4
     RIGHT = 8
     TOP = 16

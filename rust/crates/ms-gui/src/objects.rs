@@ -54,6 +54,8 @@ impl HostObj for GuiModule {
     fn get_member(&self, _interp: &mut Interp, name: &str) -> Res {
         match name {
             "EXPAND" => return Ok(Value::num(EXPAND as f64)),
+            "NONE" => return Ok(Value::num(NONE as f64)),
+            "STRETCH" => return Ok(Value::num(STRETCH as f64)),
             "ALL" => return Ok(Value::num(ALL as f64)),
             "LEFT" => return Ok(Value::num(LEFT as f64)),
             "RIGHT" => return Ok(Value::num(RIGHT as f64)),
@@ -145,6 +147,7 @@ impl GuiMethod {
                     "confirmBox", "choiceBox", "inputBox", "fileOpen", "fileSave", "dirOpen", "colourDialog",
                     "fontDialog", "webView", "timePicker", "scintillaEditor", "grid",
                     "spreadsheet", "markdownView", "setClipboard", "getClipboard", "dpiInfo",
+                    "NONE", "STRETCH", "PAD_S", "PAD_M", "PAD_L", "GAP",
                 ];
                 Ok(Value::list(names.iter().map(|n| Value::str(*n)).collect()))
             }
@@ -1140,7 +1143,32 @@ impl WidgetMethod {
                                 *m = int_arg(&args, 1, *m).clamp(0, 59);
                                 *s = int_arg(&args, 2, *s).clamp(0, 59);
                             }
-                            Kind::ListBox { sel, .. } | Kind::ListCtrl { sel, .. } => {
+                            Kind::ListBox { sel, items, .. } => {
+                                // Consistent setValue: a number selects by
+                                // index, a string selects the first matching
+                                // item (wx.ComboBox.SetValue parity).
+                                match v {
+                                    Value::Num(n) => *sel = Some(n as i64),
+                                    s => {
+                                        let t = GuiState::label_of(&s);
+                                        if let Some(p) = items.iter().position(|it| *it == t) {
+                                            *sel = Some(p as i64);
+                                        }
+                                    }
+                                }
+                            }
+                            Kind::Choice { sel, items, .. } => {
+                                match v {
+                                    Value::Num(n) => *sel = n.max(0.0) as usize,
+                                    s => {
+                                        let t = GuiState::label_of(&s);
+                                        if let Some(p) = items.iter().position(|it| *it == t) {
+                                            *sel = p;
+                                        }
+                                    }
+                                }
+                            }
+                            Kind::ListCtrl { sel, .. } => {
                                 if let Value::Num(n) = v {
                                     *sel = Some(n as i64);
                                 }
@@ -1186,7 +1214,10 @@ impl WidgetMethod {
                             Kind::ListBox { on_select, on_activate, .. }
                             | Kind::ListCtrl { on_select, on_activate, .. }
                             | Kind::Tree { on_select, on_activate, .. } => {
-                                if name == "onSelect" {
+                                // Consistent selection vocabulary: onSelect
+                                // and onChange both bind the selection event
+                                // on every selection widget.
+                                if name == "onSelect" || change {
                                     *on_select = Some(f);
                                 } else if name == "onActivate" || name == "onDoubleClick" {
                                     // double click == the activate event (wx
@@ -1194,7 +1225,9 @@ impl WidgetMethod {
                                     *on_activate = Some(f);
                                 }
                             }
-                            Kind::Choice { on_select, .. } if name == "onSelect" => *on_select = Some(f),
+                            Kind::Choice { on_select, .. } if name == "onSelect" || change => {
+                                *on_select = Some(f)
+                            }
                             _ => {}
                         }
                     }
@@ -1237,7 +1270,8 @@ impl WidgetMethod {
                 })
             }
             "addStretchSpacer" => {
-                let proportion = int_arg(&args, 0, 0);
+                // wx parity: AddStretchSpacer(prop=1) -- stretch, not fixed.
+                let proportion = int_arg(&args, 0, 1);
                 st_call(&st, |s| {
                     let is_sizer = matches!(s.get(id), Some(Kind::BoxSizer { .. }));
                     if is_sizer {
@@ -1251,12 +1285,15 @@ impl WidgetMethod {
                     }
                 })
             }
-            "addItem" => {
+            // Consistent selection vocabulary: appendItem works on every
+            // list-like widget (listBox, choice, tree); addItem is its alias.
+            "addItem" | "appendItem" => {
                 let t = args.first().map(|v| GuiState::label_of(v)).unwrap_or_default();
                 st_call(&st, |s| match s.get_mut(id) {
-                    Some(Kind::ListBox { items, .. }) => {
+                    Some(Kind::ListBox { items, .. })
+                    | Some(Kind::Choice { items, .. }) => {
                         items.push(t);
-                        Ok(Value::Null)
+                        Ok(Value::num((items.len() - 1) as f64))
                     }
                     Some(Kind::Tree { children, .. }) => {
                         let parent = t;
@@ -1280,7 +1317,11 @@ impl WidgetMethod {
                         }
                         Ok(Value::str(path))
                     }
-                    _ => err(MsErr::ty("addItem requires a listBox or treeCtrl")),
+                    Some(Kind::ListCtrl { rows, .. }) => {
+                        rows.push(vec![t]);
+                        Ok(Value::num((rows.len() - 1) as f64))
+                    }
+                    _ => err(MsErr::ty("addItem requires a listBox, choice, treeCtrl or listCtrl")),
                 })
             }
             "setItems" => {
@@ -1591,20 +1632,6 @@ impl WidgetMethod {
             }),
 
             // ==== list/choice API (Python MSListBox/MSChoice/MSComboBox) ====
-            "appendItem" => st_call(&st, |s| {
-                let t = args.first().map(|v| GuiState::label_of(v)).unwrap_or_default();
-                match s.get_mut(id) {
-                    Some(Kind::ListBox { items, .. }) | Some(Kind::Choice { items, .. }) => {
-                        items.push(t);
-                        Ok(Value::num((items.len() - 1) as f64))
-                    }
-                    Some(Kind::ListCtrl { rows, .. }) => {
-                        rows.push(vec![t]);
-                        Ok(Value::num((rows.len() - 1) as f64))
-                    }
-                    _ => Ok(Value::Null),
-                }
-            }),
             "appendItems" => st_call(&st, |s| {
                 let mut vals: Vec<String> = Vec::new();
                 if let Some(Value::List(l)) = args.first() {
@@ -1659,6 +1686,11 @@ impl WidgetMethod {
                     Ok(Value::num(items.len() as f64))
                 }
                 Some(Kind::ListCtrl { rows, .. }) => Ok(Value::num(rows.len() as f64)),
+                // tree: wx TreeCtrl.GetCount() counts every item, roots
+                // included.
+                Some(Kind::Tree { children, .. }) => Ok(Value::num(
+                    (children.len() + children.iter().map(|(_, k)| k.len()).sum::<usize>()) as f64,
+                )),
                 _ => Ok(Value::num(0.0)),
             }),
             "getString" => st_call(&st, |s| {

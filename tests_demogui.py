@@ -95,6 +95,10 @@ class MockGui:
     PAD_S = 4
     PAD_M = 8
     PAD_L = 16
+    # Sizer proportions (named constants, same in both engines).
+    NONE = 0
+    STRETCH = 1
+    GAP = 12
 
     def __init__(self):
         self.calls = []
@@ -240,7 +244,8 @@ def t_only_portable_gui_calls():
         choiceBox inputBox fileOpen fileSave dirOpen colourDialog fontDialog
         webView timePicker scintillaEditor grid spreadsheet markdownView
         setClipboard getClipboard dpiInfo EXPAND ALL LEFT RIGHT TOP BOTTOM
-        ALIGN_CENTER ALIGN_CENTER_VERTICAL ALIGN_CENTER_HORIZONTAL""".split())
+        ALIGN_CENTER ALIGN_CENTER_VERTICAL ALIGN_CENTER_HORIZONTAL
+        NONE STRETCH PAD_S PAD_M PAD_L GAP""".split())
     for m in re.findall(r"(?<![a-zA-Z_.])gui\.([a-zA-Z_]+)", DEMO):
         assert m in allowed, "gui.%s not in the common gui API" % m
 
