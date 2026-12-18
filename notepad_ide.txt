@@ -456,7 +456,7 @@ mainSizer = gui.boxSizer("vertical")
 mainSizer.add(nb, gui.STRETCH, gui.EXPAND)
 mainPanel.setSizer(mainSizer)
 
-nb.onChanged(@onNotebookChange)
+nb.onChange(@onNotebookChange)
 
 // A welcome tab that doubles as a highlighting demo: every class below
 // (keywords, builtins, gui api, strings, // comments, numbers) is coloured.

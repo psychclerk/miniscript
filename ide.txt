@@ -363,7 +363,7 @@ rebuildFuncList = function()
 end function
 
 jumpToFunction = function()
-    idx = funcList.getSelectedRow()
+    idx = funcList.getSelection()
     if idx == null or idx < 0 then
         return
     end if
@@ -1354,7 +1354,7 @@ mainSizer.add(outerSplit, gui.STRETCH, gui.EXPAND)
 mainPanel.setSizer(mainSizer)
 
 // wire events
-nb.onChanged(@onNotebookChange)
+nb.onChange(@onNotebookChange)
 searchBox.onChange(@onSearchChange)
 funcList.onSelect(@jumpToFunction)
 funcList.onActivate(@jumpToFunction)

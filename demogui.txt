@@ -440,7 +440,7 @@ pgList[1].add(tr, gui.STRETCH, gui.EXPAND, gui.PAD_S)
 
 // handlers
 lc.onSelect(function(v = null)
-    say("listCtrl row " + lc.getSelectedRow())
+    say("listCtrl row " + lc.getSelection())
 end function)
 btnAddRow.onClick(function()
     lc.addRow(["New item", 2024])
