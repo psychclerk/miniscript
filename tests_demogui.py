@@ -512,7 +512,13 @@ def _real_wx_suite():
                 for k in pg.GetChildren():
                     kw = k.GetRect().width
                     if kw > 1 and pgw > 20:
-                        it = vsz.GetItem(k) if vsz is not None else None
+                        # Recursive lookup: demogui pages nest row *panels*
+                        # with their own sizers inside the page sizer, so a
+                        # page child often lives in a nested sizer. Without
+                        # recursive=True GetItem() returns None for those and
+                        # every natural-width gui.ALL label would be treated
+                        # as an (missing) EXPAND item and flagged.
+                        it = vsz.GetItem(k, True) if vsz is not None else None
                         if it is not None and not (it.GetFlag() & wx.EXPAND):
                             continue
                         if kw < pgw * 0.6:

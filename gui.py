@@ -2427,6 +2427,14 @@ class MSScrolledWindow(MSWidget):
         if not isinstance(sizer, MSSizer):
             raise GUIError("setSizer: expected a sizer")
         self._wx.SetSizer(sizer._wx)
+        # Like wx.Panel (and every non-toplevel window), a wx.ScrolledWindow
+        # does not re-run its sizer on EVT_SIZE by default: only top-level
+        # windows auto-layout. Without SetAutoLayout(True) the scrolled
+        # content keeps the sizes computed while the window was small.
+        try:
+            self._wx.SetAutoLayout(True)
+        except Exception:
+            pass
         self._wx.Layout()
         try: self._wx.FitInside()
         except Exception: pass
