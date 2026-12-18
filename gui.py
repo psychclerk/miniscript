@@ -1163,6 +1163,10 @@ _WRAP_BY_CLASS = {}
 # ===========================================================================
 
 class MSFrame(MSWidget):
+    # The panel wired as the frame's content (auto-set by gui.panel(f), or
+    # explicitly by setPanel).
+    _content_panel = None
+
     def setTitle(self, t):          self._wx.SetTitle(as_str(t))
     def getTitle(self):             return self._wx.GetTitle()
     def center(self):               self._wx.Center()
@@ -1179,6 +1183,7 @@ class MSFrame(MSWidget):
     def setPanel(self, panel):
         if not isinstance(panel, MSPanel):
             raise GUIError("setPanel: expected a gui.panel")
+        self._content_panel = panel
         frame_sizer = wx.BoxSizer(wx.VERTICAL)
         frame_sizer.Add(panel._wx, 1, wx.EXPAND)
         self._wx.SetSizer(frame_sizer)
@@ -1297,11 +1302,14 @@ class MSFrame(MSWidget):
 
 
 class MSDialog(MSWidget):
+    _content_panel = None
+
     def setTitle(self, t):      self._wx.SetTitle(as_str(t))
     def endModal(self, ret=0):  self._wx.EndModal(int(as_num(ret, 0)))
     def showModal(self):        return self._wx.ShowModal()
 
     def setPanel(self, panel):
+        self._content_panel = panel
         frame_sizer = wx.BoxSizer(wx.VERTICAL)
         frame_sizer.Add(panel._wx, 1, wx.EXPAND)
         self._wx.SetSizer(frame_sizer)
@@ -3552,14 +3560,30 @@ def dialog(title="Dialog", w=400, h=300):
     return MSDialog(d)
 
 
+def _auto_content_panel(parent, panel):
+    """gui.panel(f) / gui.scrolledWindow(f): a panel created directly on a
+    frame or dialog becomes that window's content panel automatically, so
+    scripts do not need the redundant f.setPanel(p) call. An explicit
+    setPanel still wins (it overrides the auto choice)."""
+    try:
+        if isinstance(parent, (MSFrame, MSDialog)) and parent._content_panel is None:
+            parent.setPanel(panel)
+    except Exception:
+        pass
+
+
 def panel(parent):
     _require_interp(); _require_wx()
-    return MSPanel(wx.Panel(_wx_parent(parent)))
+    p = MSPanel(wx.Panel(_wx_parent(parent)))
+    _auto_content_panel(parent, p)
+    return p
 
 
 def scrolledWindow(parent):
     _require_interp(); _require_wx()
-    return MSScrolledWindow(wx.ScrolledWindow(_wx_parent(parent)))
+    p = MSScrolledWindow(wx.ScrolledWindow(_wx_parent(parent)))
+    _auto_content_panel(parent, p)
+    return p
 
 
 def label(parent, text=""):

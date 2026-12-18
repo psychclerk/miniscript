@@ -136,7 +136,6 @@ createFindReplaceDialog = function()
     dlgSizer.add(btnSizer, 0, gui.EXPAND + gui.TOP, 8)
 
     dlgPanel.setSizer(dlgSizer)
-    findDlg.setPanel(dlgPanel)
     findDlg.fit()
 
     btnFind.onClick(@onFindNext)
@@ -456,7 +455,6 @@ nb = gui.notebook(mainPanel)
 mainSizer = gui.boxSizer("vertical")
 mainSizer.add(nb, 1, gui.EXPAND)
 mainPanel.setSizer(mainSizer)
-f.setPanel(mainPanel)
 
 nb.onChanged(@onNotebookChange)
 

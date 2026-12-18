@@ -657,7 +657,6 @@ showFindReplace = function()
     v.add(gui.label(p, "Enter in \"Find what\" finds the next match; search wraps around."), 0, gui.ALL, 8)
 
     p.setSizer(v)
-    frDlg.setPanel(p)
     btnFind.onClick(@frDoFind)
     btnRep.onClick(@frReplaceOne)
     btnAll.onClick(@frReplaceAll)
@@ -1349,7 +1348,6 @@ bottomHost.setSizer(outSizer)
 mainSizer = gui.boxSizer("vertical")
 mainSizer.add(outerSplit, 1, gui.EXPAND)
 mainPanel.setSizer(mainSizer)
-f.setPanel(mainPanel)
 
 // wire events
 nb.onChanged(@onNotebookChange)

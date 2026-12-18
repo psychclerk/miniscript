@@ -673,6 +673,24 @@ fn render_inner(ui: &mut Ui, st: &SharedState, id: usize) {
     if !meta.shown {
         return;
     }
+    // gui.scrolledWindow: content scrolls when it exceeds the pane
+    // (wx.ScrolledWindow parity; setScrollRate is stored for API parity --
+    // egui derives the wheel step from the content itself).
+    if meta.scrolled {
+        ScrollArea::both()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                let desc: Option<Desc> = st.borrow_mut().get(id).map(describe);
+                if let Some(d) = desc {
+                    if meta.enabled {
+                        render_desc(ui, st, id, d);
+                    } else {
+                        ui.add_enabled_ui(false, |ui| render_desc(ui, st, id, d));
+                    }
+                }
+            });
+        return;
+    }
     let desc: Option<Desc> = st.borrow_mut().get(id).map(describe);
     if let Some(d) = desc {
         if meta.enabled {
@@ -1996,22 +2014,38 @@ fn render_box(ui: &mut Ui, st: &SharedState, vertical: bool, items: Vec<SizerIte
     let wrap: Box<dyn FnOnce(&mut Ui)> = if vertical {
         Box::new(|ui: &mut Ui| {
             for (idx, it) in items.iter().enumerate() {
+                // wx sizer semantics: the proportion shares the space along
+                // the MAJOR axis (height here); wx.EXPAND stretches the item
+                // across the MINOR axis (the full width) -- even with
+                // proportion 0, which is how notebook row panels are added.
                 let prop_sum: i64 = items[idx..]
                     .iter()
-                    .filter(|x| x.flags & EXPAND != 0 && x.proportion > 0)
+                    .filter(|x| x.proportion > 0)
                     .map(|x| x.proportion)
                     .sum();
-                if it.flags & EXPAND != 0 && it.proportion > 0 && prop_sum > 0 {
-                    let avail = ui.available_size();
-                    let sp = ui.spacing().item_spacing.y;
+                let avail = ui.available_size();
+                let sp = ui.spacing().item_spacing.y;
+                if it.proportion > 0 && prop_sum > 0 {
                     let h = avail.y / prop_sum as f32 * it.proportion as f32 - sp;
-                    let r = ui.allocate_ui(Vec2::new(avail.x, h.max(20.0)), |ui| {
-                        render_inner(ui, st, it.widget);
-                        ui.min_rect()
-                    });
+                    let w = if it.flags & EXPAND != 0 { avail.x } else { 0.0 };
+                    let r = ui.allocate_ui_with_layout(
+                        Vec2::new(w, h.max(20.0)),
+                        egui::Layout::top_down(egui::Align::LEFT),
+                        |ui| {
+                            render_inner(ui, st, it.widget);
+                            ui.min_rect()
+                        },
+                    );
                     if tracing() {
                         eprintln!("[vbox {}] item {} avail={:?} h={:?} min={:?} cursor_after={:?}", idx, it.widget, avail, h, r.inner, ui.cursor());
                     }
+                } else if it.flags & EXPAND != 0 {
+                    // wx.EXPAND with proportion 0: full width, natural height.
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(avail.x, 0.0),
+                        egui::Layout::top_down(egui::Align::LEFT).with_cross_justify(true),
+                        |ui| render_inner(ui, st, it.widget),
+                    );
                 } else {
                     render_inner(ui, st, it.widget);
                 }
@@ -2023,16 +2057,26 @@ fn render_box(ui: &mut Ui, st: &SharedState, vertical: bool, items: Vec<SizerIte
             for (idx, it) in items.iter().enumerate() {
                 let prop_sum: i64 = items[idx..]
                     .iter()
-                    .filter(|x| x.flags & EXPAND != 0 && x.proportion > 0)
+                    .filter(|x| x.proportion > 0)
                     .map(|x| x.proportion)
                     .sum();
-                if it.flags & EXPAND != 0 && it.proportion > 0 && prop_sum > 0 {
+                if it.proportion > 0 && prop_sum > 0 {
+                    // Major direction: width shared by proportion. The height
+                    // stays natural: in wx a horizontal row's height is the
+                    // max natural height of its items -- NOT the whole page
+                    // (allocating avail.y here made single-line fields in a
+                    // row swallow the entire remaining page). With wx.EXPAND
+                    // the item fills the allocated width; main_justify makes
+                    // the leaf widget (e.g. the TextEdit) do the same.
                     let avail = ui.available_size();
                     let sp = ui.spacing().item_spacing.x;
                     let w = avail.x / prop_sum as f32 * it.proportion as f32 - sp;
-                    ui.allocate_ui(Vec2::new(w.max(20.0), avail.y), |ui| {
-                        render_inner(ui, st, it.widget)
-                    });
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(w.max(20.0), 0.0),
+                        egui::Layout::left_to_right(egui::Align::Center)
+                            .with_main_justify(it.flags & EXPAND != 0),
+                        |ui| render_inner(ui, st, it.widget),
+                    );
                 } else {
                     render_inner(ui, st, it.widget);
                 }

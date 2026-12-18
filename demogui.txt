@@ -183,7 +183,6 @@ nb = gui.notebook(mainPanel)
 mainSizer = gui.boxSizer("vertical")
 mainSizer.add(nb, 1, gui.EXPAND)
 mainPanel.setSizer(mainSizer)
-f.setPanel(mainPanel)
 
 // Each page: a panel with a vertical sizer. newPage returns [panel, sizer].
 newPage = function(title)

@@ -344,6 +344,10 @@ pub struct WidgetMeta {
     pub height_lock: bool,
     pub pos: Option<(f64, f64)>,
     pub size: Option<(f64, f64)>,
+    /// gui.scrolledWindow: content scrolls when it exceeds the pane.
+    pub scrolled: bool,
+    /// wx SetScrollRate(x, y), stored for API parity.
+    pub scroll_rate: (f32, f32),
 }
 
 impl Default for WidgetMeta {
@@ -359,6 +363,8 @@ impl Default for WidgetMeta {
             height_lock: false,
             pos: None,
             size: None,
+            scrolled: false,
+            scroll_rate: (0.0, 0.0),
         }
     }
 }

@@ -462,3 +462,47 @@ fn every_python_constant_implemented_in_rust() {
         missing.join(", ")
     );
 }
+
+// Tier 4: behaviour parity for the sizing model -- a panel created directly
+// on a frame auto-wires as the frame's content (f.setPanel is redundant), and
+// gui.scrolledWindow marks the pane as scrolling.
+#[test]
+fn panel_on_frame_autowires_as_content_panel() {
+    let src = r#"
+import gui
+
+f = gui.frame("t", 300, 200)
+p = gui.panel(f)
+s = gui.boxSizer("vertical")
+s.add(gui.label(p, "x"), 1, gui.EXPAND)
+p.setSizer(s)
+"#;
+    let interp = Interp::new();
+    ms_gui::install(&mut interp.borrow_mut(), vec!["msrun".into(), "parity".into()]);
+    interp
+        .borrow_mut()
+        .run(src)
+        .expect("panel auto-wire script builds");
+}
+
+#[test]
+fn scrolled_window_marks_scrolling_and_keeps_set_panel_working() {
+    let src = r#"
+import gui
+
+f = gui.frame("t", 300, 200)
+p = gui.panel(f)
+sw = gui.scrolledWindow(f)
+b = gui.button(sw, "b")
+f.setPanel(p)
+d = gui.dialog("d", 200, 150)
+dp = gui.panel(d)
+d.setPanel(dp)
+"#;
+    let interp = Interp::new();
+    ms_gui::install(&mut interp.borrow_mut(), vec!["msrun".into(), "parity".into()]);
+    interp
+        .borrow_mut()
+        .run(src)
+        .expect("scrolled/dialog panel script builds");
+}

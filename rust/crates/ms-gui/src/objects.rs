@@ -187,7 +187,28 @@ impl GuiMethod {
                 Ok(wrap_widget(st, id))
             }
             "panel" | "scrolledWindow" => {
-                let id = st_call(&st, |s| s.add_widget(Kind::Panel { sizer: None, dialog: None }));
+                // gui.panel(f) / gui.scrolledWindow(f): a panel created
+                // directly on the frame (the root panel) becomes that frame's
+                // content automatically, so the script does not need the
+                // redundant f.setPanel(p) call. An explicit setPanel still
+                // wins (it overrides the auto choice).
+                let scrolled = name == "scrolledWindow";
+                let parent = args.first().cloned().unwrap_or(Value::Null);
+                let pid = obj_of(&parent);
+                let id = st_call(&st, |s| {
+                    let id = s.add_widget(Kind::Panel { sizer: None, dialog: None });
+                    if scrolled {
+                        s.meta_of(id).scrolled = true;
+                    }
+                    if let Some(p) = pid {
+                        if s.root == Some(p) {
+                            if let Some(Kind::Panel { sizer: sz @ None, .. }) = s.get_mut(p) {
+                                *sz = Some(id);
+                            }
+                        }
+                    }
+                    id
+                });
                 Ok(wrap_widget(st, id))
             }
             "label" => {
@@ -1762,7 +1783,14 @@ impl WidgetMethod {
             }),
             // scrolledWindow scroll rate: the egui engine scrolls by content
             // size; the rate itself is not configurable. Accepted no-op.
-            "setScrollRate" => Ok(Value::Null),
+            "setScrollRate" => {
+                let x = num_arg(&args, 0, 0.0);
+                let y = num_arg(&args, 1, 0.0);
+                st_call(&st, |s| {
+                    s.meta_of(id).scroll_rate = (x as f32, y as f32);
+                });
+                Ok(Value::Null)
+            }
             // label word wrap: egui labels wrap to the available width.
             "setWrap" => Ok(Value::Null),
 
