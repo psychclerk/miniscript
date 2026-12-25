@@ -586,13 +586,22 @@ pgView[1].add(ed, gui.STRETCH, gui.EXPAND, gui.PAD_S)
 
 pgScroll = newPage("Scroll")
 
-// panel + sizer
+// panel + sizer. The grid sits in a vertical box sizer between two stretch
+// spacers, so it keeps its natural size and stays centred: without them the
+// scrolled window would stretch the grid across the whole client area (huge
+// gaps, nothing to scroll). setScrollRate makes the scrollbars appear once
+// the window is smaller than the grid.
 sw = gui.scrolledWindow(pgScroll[0])
 gs = gui.gridSizer(3, 4)
-sw.setSizer(gs)
+sws = gui.boxSizer("vertical")
+sw.setSizer(sws)
+sws.addStretchSpacer()
+sws.add(gs, gui.NONE, gui.ALIGN_CENTER, gui.PAD_M)
+sws.addStretchSpacer()
+sw.setScrollRate(10, 10)
 
 // widgets
-lblScroll = gui.label(pgScroll[0], "A scrolled window hosting a 3x4 grid sizer of buttons.")
+lblScroll = gui.label(pgScroll[0], "A scrolled window hosting a 3x4 grid sizer of buttons. The grid keeps its natural size; make the window smaller to see the scrollbars.")
 gridBtns = []
 for i in range(1, 12)
     b = gui.button(sw, "Button " + i)
