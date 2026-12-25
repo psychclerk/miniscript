@@ -55,6 +55,7 @@ Generic lifecycle on every widget:
 import sys
 import traceback
 import functools
+import weakref
 
 from miniscript import (
     MSList, MSMap, NULL,
@@ -118,6 +119,18 @@ try:
 except Exception as _e:
     wx = None
     _WX_IMPORT_ERROR = _e
+
+# Font constants moved around in newer wxPython builds (NORMAL_WEIGHT /
+# ITALIC were dropped in favour of FONTWEIGHT_NORMAL / FONTSTYLE_ITALIC);
+# resolve whichever pair this build provides.
+if _WX_AVAILABLE:
+    _FONTWEIGHT_NORMAL = getattr(wx, "FONTWEIGHT_NORMAL",
+                                 getattr(wx, "NORMAL_WEIGHT", 400))
+    _FONTSTYLE_ITALIC = getattr(wx, "FONTSTYLE_ITALIC",
+                                getattr(wx, "ITALIC", 93))
+else:
+    _FONTWEIGHT_NORMAL = 400
+    _FONTSTYLE_ITALIC = 93
 
 
 def _try_import_submodule(name):
@@ -1150,6 +1163,10 @@ _WRAP_BY_CLASS = {}
 # ===========================================================================
 
 class MSFrame(MSWidget):
+    # The panel wired as the frame's content (auto-set by gui.panel(f), or
+    # explicitly by setPanel).
+    _content_panel = None
+
     def setTitle(self, t):          self._wx.SetTitle(as_str(t))
     def getTitle(self):             return self._wx.GetTitle()
     def center(self):               self._wx.Center()
@@ -1166,6 +1183,7 @@ class MSFrame(MSWidget):
     def setPanel(self, panel):
         if not isinstance(panel, MSPanel):
             raise GUIError("setPanel: expected a gui.panel")
+        self._content_panel = panel
         frame_sizer = wx.BoxSizer(wx.VERTICAL)
         frame_sizer.Add(panel._wx, 1, wx.EXPAND)
         self._wx.SetSizer(frame_sizer)
@@ -1284,11 +1302,14 @@ class MSFrame(MSWidget):
 
 
 class MSDialog(MSWidget):
+    _content_panel = None
+
     def setTitle(self, t):      self._wx.SetTitle(as_str(t))
     def endModal(self, ret=0):  self._wx.EndModal(int(as_num(ret, 0)))
     def showModal(self):        return self._wx.ShowModal()
 
     def setPanel(self, panel):
+        self._content_panel = panel
         frame_sizer = wx.BoxSizer(wx.VERTICAL)
         frame_sizer.Add(panel._wx, 1, wx.EXPAND)
         self._wx.SetSizer(frame_sizer)
@@ -1592,6 +1613,7 @@ class MSListBox(MSWidget):
         super().__init__(wx_lb)
 
     def appendItem(self, s):    self._wx.Append(as_str(s))
+    addItem = appendItem
     def appendItems(self, items):
         for s in _iter_items(items): self._wx.Append(as_str(s))
     def clear(self):            self._wx.Clear()
@@ -1616,8 +1638,22 @@ class MSListBox(MSWidget):
     def onSelect(self, fn):
         self._bind_evt(wx.EVT_LISTBOX, "select", fn)
 
+    # Consistent selection vocabulary (same names on every selection
+    # widget): getValue/setValue select by value, onChange is onSelect.
+    getValue = getSelectedValue
+
+    def setValue(self, v):
+        if isinstance(v, int) or (isinstance(v, float) and as_num(v) == int(as_num(v))):
+            self.setSelection(int(as_num(v, -1)))
+        else:
+            self._wx.SetStringSelection(as_str(v))
+
+    onChange = onSelect
+
     def onDoubleClick(self, fn):
         self._bind_evt(wx.EVT_LISTBOX_DCLICK, "doubleClick", fn)
+
+    onActivate = onDoubleClick
 
 
 class MSChoice(MSWidget):
@@ -1645,7 +1681,18 @@ class MSChoice(MSWidget):
     def getItems(self):
         return MSList([self._wx.GetString(i) for i in range(self._wx.GetCount())])
 
+    # Consistent selection vocabulary (see MSListBox).
+    getValue = getSelectedValue
+
+    def setValue(self, v):
+        if isinstance(v, int) or (isinstance(v, float) and as_num(v) == int(as_num(v))):
+            self.setSelection(int(as_num(v, -1)))
+        else:
+            self._wx.SetStringSelection(as_str(v))
+
     def onSelect(self, fn):     self._bind_evt(wx.EVT_CHOICE, "selectChoice", fn)
+
+    onChange = onSelect
 
 
 class MSComboBox(MSWidget):
@@ -1812,6 +1859,13 @@ class MSListCtrl(MSWidget):
     def onSelect(self, fn):
         self._bind_evt(wx.EVT_LIST_ITEM_SELECTED, "listItemSelected", fn)
 
+    # Consistent selection vocabulary: getSelection/setSelection are the
+    # uniform index-based names on every selection widget; onChange is the
+    # uniform change event.
+    getSelection = getSelectedRow
+    setSelection = selectRow
+    onChange = onSelect
+
     def onActivate(self, fn):
         self._bind_evt(wx.EVT_LIST_ITEM_ACTIVATED, "listItemActivated", fn)
 
@@ -1848,6 +1902,16 @@ class MSTreeCtrl(MSWidget):
     def expandAll(self):        self._wx.ExpandAll()
     def collapseAll(self):      self._wx.CollapseAll()
 
+    # Consistent selection vocabulary: appendItem is the uniform add-item
+    # name (addItem is the wx-historic alias), getCount counts every item
+    # (wx TreeCtrl.GetCount, roots included), onSelect/onChange both bind
+    # the selection event.
+    appendItem = addItem
+
+    def getCount(self):         return self._wx.GetCount()
+
+    def onChange(self, fn):     self.onSelect(fn)
+
     def _resolve(self, path):
         item = self._wx.GetRootItem()
         if path is NULL or path == "":
@@ -1865,8 +1929,11 @@ class MSTreeCtrl(MSWidget):
         return item
 
     def _path_of(self, item):
+        # The hidden root item is not part of a path -- addItem("", "Fruits")
+        # yields "Fruits" (matching the Rust engine), not "root/Fruits".
+        root = self._wx.GetRootItem()
         parts = []
-        while item.IsOk():
+        while item.IsOk() and item != root:
             txt = self._wx.GetItemText(item)
             if not txt and not parts: break
             parts.append(txt)
@@ -1884,6 +1951,42 @@ class MSTreeCtrl(MSWidget):
 # Notebook
 # ===========================================================================
 
+# All notebooks created by this module (weak refs). The relayout fixups
+# (startup idle pass, app.run relayout) use this registry instead of walking
+# wx.GetTopLevelWindows(), which not every Phoenix build exposes.
+_ALL_NOTEBOOKS = []
+
+
+def _force_notebook_pages_layout(nb_wx):
+    """Force every page of the notebook to relayout at its live size.
+
+    Sets each page's sizer dimension from the page's *live* client rect
+    instead of trusting page.Layout() alone: wxWindow::Layout reads
+    GetVirtualSize(), which can be stale for pages that were resized while
+    hidden (Windows sends no WM_SIZE to hidden windows), leaving every
+    wx.EXPAND child stuck at its natural width -- worst for controls whose
+    best width is tiny, like an empty RichTextCtrl (which collapses to a
+    sliver).
+    """
+    try:
+        count = nb_wx.GetPageCount()
+    except Exception:
+        return
+    for i in range(count):
+        try:
+            page = nb_wx.GetPage(i)
+            if page is None:
+                continue
+            s = page.GetSizer()
+            if s is not None:
+                r = page.GetClientRect()
+                s.SetDimension(0, 0, r.width, r.height)
+            else:
+                page.Layout()
+        except Exception:
+            pass
+
+
 class MSNoteBook(MSWidget):
     def __init__(self, wx_nb):
         super().__init__(wx_nb)
@@ -1898,22 +2001,83 @@ class MSNoteBook(MSWidget):
             wx_nb.Bind(wx.EVT_SIZE, self._on_size)
         except Exception:
             pass
-
-    def _on_size(self, event):
+        # Hidden pages never receive EVT_SIZE (Windows does not deliver
+        # WM_SIZE to hidden windows), so a page's sizer only runs while that
+        # page is selected. Content added after the page was laid out (the
+        # demogui pattern: children are added after nb.addPage) then kept
+        # stale positions and piled up on every tab except the one selected
+        # during startup. Lay out ALL pages on notebook resize, and again
+        # after each page switch once wx has positioned the new page.
         try:
-            i = self._wx.GetSelection()
-            if i is not None and i >= 0:
-                page = self._wx.GetPage(i)
-                if page is not None:
-                    page.Layout()
+            wx_nb.Bind(wx.EVT_NOTEBOOK_PAGE_CHANGED, self._on_page_changed)
         except Exception:
             pass
+
+    def _layout_page(self, page):
+        """Force the page's sizer onto the page's *true* current size.
+
+        A plain page.Layout() would be enough if EVT_SIZE were always
+        delivered, but hidden notebook pages never receive one on Windows
+        (no WM_SIZE), and wxWindow::Layout() reads GetVirtualSize() which
+        can be stale for such windows. Setting the sizer dimension
+        directly from the live client rect stretches every wx.EXPAND
+        child to the page width even on a page that has never been
+        selected.
+        """
+        try:
+            s = page.GetSizer()
+            if s is not None:
+                cl = page.GetClientRect()
+                s.SetDimension(0, 0, cl.width, cl.height)
+            else:
+                page.Layout()
+        except Exception:
+            pass
+
+    def _layout_all_pages(self):
+        _force_notebook_pages_layout(self._wx)
+
+    def _on_page_shown(self, page_wx, event):
+        # Windows never sends EVT_SIZE to a hidden window, so a page's
+        # sizer can be stale the first time it becomes visible; force one
+        # relayout at its live size whenever it is shown (tab switch).
         event.Skip()
+        try:
+            wx.CallAfter(self._layout_page, page_wx)
+        except Exception:
+            self._layout_page(page_wx)
+
+    def _on_size(self, event):
+        # Handlers bound via Bind() run before the native wxNotebook
+        # resize logic (which runs on Skip) -- the logic that actually
+        # repositions the page panels. Laying out synchronously here
+        # would use stale page geometry. Defer one loop turn so the
+        # pages have their new rects first, then force every page
+        # (including hidden ones, which get no EVT_SIZE on Windows) to
+        # relayout at its true size.
+        event.Skip()
+        try:
+            wx.CallAfter(self._layout_all_pages)
+        except Exception:
+            self._layout_all_pages()
+
+    def _on_page_changed(self, event):
+        event.Skip()
+        try:
+            wx.CallAfter(self._layout_all_pages)
+        except Exception:
+            self._layout_all_pages()
 
     def addPage(self, title, panel):
         if not isinstance(panel, MSPanel):
             raise GUIError("addPage: expected a gui.panel")
         self._wx.AddPage(panel._wx, as_str(title))
+        try:
+            page_wx = panel._wx
+            panel._wx.Bind(wx.EVT_SHOW,
+                           lambda evt, pw=page_wx: self._on_page_shown(pw, evt))
+        except Exception:
+            pass
         # Lay out the new page (and its sizer) immediately.  Without this the
         # first page can render at its best/min size instead of filling the
         # notebook page area, until a size event finally arrives -- which is
@@ -1934,6 +2098,10 @@ class MSNoteBook(MSWidget):
 
     def onChanged(self, fn):
         self._bind_evt(wx.EVT_NOTEBOOK_PAGE_CHANGED, "notebookChanged", fn)
+
+    # Consistent selection vocabulary: every selection widget answers to
+    # both onSelect and onChange.
+    onChange = onChanged
 
 
 MSTabs = MSNoteBook
@@ -2311,6 +2479,14 @@ class MSScrolledWindow(MSWidget):
         if not isinstance(sizer, MSSizer):
             raise GUIError("setSizer: expected a sizer")
         self._wx.SetSizer(sizer._wx)
+        # Like wx.Panel (and every non-toplevel window), a wx.ScrolledWindow
+        # does not re-run its sizer on EVT_SIZE by default: only top-level
+        # windows auto-layout. Without SetAutoLayout(True) the scrolled
+        # content keeps the sizes computed while the window was small.
+        try:
+            self._wx.SetAutoLayout(True)
+        except Exception:
+            pass
         self._wx.Layout()
         try: self._wx.FitInside()
         except Exception: pass
@@ -2494,10 +2670,12 @@ class MSTimePicker(MSWidget):
         h = int(as_num(hour, dt.GetHour()))
         m = int(as_num(minute, dt.GetMinute()))
         s = int(as_num(second, dt.GetSecond()))
-        # wx.adv.TimePickerCtrl has no direct SetTime; build a DateTime
+        # wx.adv.TimePickerCtrl has no direct SetTime; build a DateTime.
+        # DateTime.Set takes these positionally in wxPython Phoenix -- the
+        # hour=/minute= keyword form is not accepted.
         try:
             new_dt = wx.DateTime()
-            new_dt.Set(hour=h, minute=m, second=s)
+            new_dt.Set(1, wx.DateTime.Jan, 2000, h, m, s)
             self._wx.SetValue(new_dt)
         except Exception as e:
             raise GUIError("timePicker.setValue failed: {}".format(e))
@@ -3139,7 +3317,7 @@ class MSDatePicker(MSWidget):
 
     def setValue(self, date_map):
         """Set date from map: {year, month, day}."""
-        if isinstance(date_map, MSMap):
+        if isinstance(date_map, dict):
             y = int(as_num(date_map.get("year", 2000)))
             m = int(as_num(date_map.get("month", 1))) - 1
             d = int(as_num(date_map.get("day", 1)))
@@ -3193,8 +3371,8 @@ class MSFontPicker(MSWidget):
         f = self._wx.GetSelectedFont()
         return MSMap({"face": f.GetFaceName(),
                        "pointSize": f.GetPointSize(),
-                       "bold": 1 if f.GetWeight() > wx.NORMAL_WEIGHT else 0,
-                       "italic": 1 if f.GetStyle() == wx.ITALIC else 0})
+                       "bold": 1 if f.GetWeight() > _FONTWEIGHT_NORMAL else 0,
+                       "italic": 1 if f.GetStyle() == _FONTSTYLE_ITALIC else 0})
 
 
 class MSDirPicker(MSWidget):
@@ -3220,8 +3398,32 @@ class MSSizer:
             w = widget._wx
         else:
             w = widget
-        self._wx.Add(w, int(as_num(proportion)),
-                     int(as_num(flag)), scaled_px(int(as_num(border))))
+        flag = int(as_num(flag))
+        border = int(as_num(border))
+        # Ergonomic default: a border with no explicit side flags applies to
+        # all four sides, so scripts write add(w, 1, gui.EXPAND, 4) instead
+        # of add(w, 1, gui.EXPAND + gui.ALL, 4).
+        if border > 0 and not (flag & _SIDE_FLAGS):
+            flag |= ALL
+        self._wx.Add(w, proportion, flag, scaled_px(border))
+        # Re-run the layout after every add: children added after their
+        # container was laid out (the common script pattern -- e.g. notebook
+        # pages filled after nb.addPage, buttons added after
+        # scrolledWindow.setSizer) would otherwise keep the stale sizes
+        # computed while the sizer was empty/tiny. Layout() repositions the
+        # siblings; FitInside() (scrolled windows only) grows the virtual
+        # size so scrollbars appear.
+        cw = self._wx.GetContainingWindow()
+        if cw is not None:
+            try:
+                cw.Layout()
+            except Exception:
+                pass
+            if hasattr(cw, "SetScrollRate") and hasattr(cw, "FitInside"):
+                try:
+                    cw.FitInside()
+                except Exception:
+                    pass
 
     def addSpacer(self, size):
         self._wx.AddSpacer(scaled_px(int(as_num(size))))
@@ -3251,7 +3453,43 @@ class MSApp:
         # NOTE: do not unbind EVT_CLOSE from top-level windows here --
         # frames with a script-registered onClose handler (frame.onClose)
         # must keep it so the close guard can veto unsaved changes.
+        # Re-run the layout chain once the script has finished building its
+        # UI.  Construction-time Layout() calls ran while the panels were at
+        # their default (tiny) sizes, and a frame created with its final size
+        # gets no further EVT_SIZE from Show() -- so content added after its
+        # container was laid out (e.g. notebook pages filled after
+        # nb.addPage) kept the stale positions and piled up.  CallAfter runs
+        # once the main loop starts and the frame has its real size;
+        # SendSizeEvent cascades EVT_SIZE through every child sizer.
+        try:
+            for w in list(wx.GetTopLevelWindows()):
+                wx.CallAfter(self._relayout_toplevel, w)
+        except Exception:
+            pass
         self._wx.MainLoop()
+
+    @staticmethod
+    def _relayout_toplevel(w):
+        try:
+            w.Layout()
+        except Exception:
+            pass
+        try:
+            w.SendSizeEvent()
+        except Exception:
+            pass
+        # Notebook pages: hidden pages never receive EVT_SIZE on Windows,
+        # so their sizers can still hold dimensions computed while the page
+        # was small -- every wx.EXPAND child stays stuck at its natural
+        # width. Force one relayout of every tracked notebook now that the
+        # toplevel has settled.
+        try:
+            for ref in list(_ALL_NOTEBOOKS):
+                nb = ref()
+                if nb is not None:
+                    _force_notebook_pages_layout(nb)
+        except Exception:
+            pass
 
     def exit(self):
         wx.CallAfter(self._wx.ExitMainLoop)
@@ -3285,6 +3523,47 @@ class MSApp:
 # factories
 # ===========================================================================
 
+def _install_startup_relayout(app_wx):
+    """One-shot idle fixup for notebook pages.
+
+    Fires once, when the main loop has drained every pending event (show,
+    initial size cascade, paints). Hidden notebook pages never receive
+    EVT_SIZE on Windows, so pages whose notebook was still small when they
+    were filled keep degenerate layouts (children packed at natural size in
+    the top-left corner, an empty RichTextCtrl collapsing to a sliver).
+    After the settle point, force one relayout of every tracked notebook:
+    first its own size event (resizes all page panels), then each page's
+    sizer onto the page's live client rect.
+    """
+    fired = []
+
+    def on_idle(evt):
+        if fired:
+            return
+        fired.append(True)
+        try:
+            app_wx.Unbind(wx.EVT_IDLE, handler=on_idle)
+        except Exception:
+            pass
+        for ref in list(_ALL_NOTEBOOKS):
+            nb = ref()
+            if nb is None:
+                continue
+            try:
+                nb.SendSizeEvent()
+            except Exception:
+                pass
+            try:
+                wx.CallAfter(_force_notebook_pages_layout, nb)
+            except Exception:
+                _force_notebook_pages_layout(nb)
+
+    try:
+        app_wx.Bind(wx.EVT_IDLE, on_idle)
+    except Exception:
+        pass
+
+
 def app():
     _require_interp(); _require_wx()
     a = wx.GetApp() or wx.App(False)
@@ -3292,6 +3571,8 @@ def app():
         a.SetAppName("MiniScript")
     except Exception:
         pass
+
+    _install_startup_relayout(a)
     try:
         enable = getattr(a, "EnableHighDpiSupport", None)
         if callable(enable):
@@ -3329,14 +3610,30 @@ def dialog(title="Dialog", w=400, h=300):
     return MSDialog(d)
 
 
+def _auto_content_panel(parent, panel):
+    """gui.panel(f) / gui.scrolledWindow(f): a panel created directly on a
+    frame or dialog becomes that window's content panel automatically, so
+    scripts do not need the redundant f.setPanel(p) call. An explicit
+    setPanel still wins (it overrides the auto choice)."""
+    try:
+        if isinstance(parent, (MSFrame, MSDialog)) and parent._content_panel is None:
+            parent.setPanel(panel)
+    except Exception:
+        pass
+
+
 def panel(parent):
     _require_interp(); _require_wx()
-    return MSPanel(wx.Panel(_wx_parent(parent)))
+    p = MSPanel(wx.Panel(_wx_parent(parent)))
+    _auto_content_panel(parent, p)
+    return p
 
 
 def scrolledWindow(parent):
     _require_interp(); _require_wx()
-    return MSScrolledWindow(wx.ScrolledWindow(_wx_parent(parent)))
+    p = MSScrolledWindow(wx.ScrolledWindow(_wx_parent(parent)))
+    _auto_content_panel(parent, p)
+    return p
 
 
 def label(parent, text=""):
@@ -3379,6 +3676,11 @@ def multilineText(parent, default=""):
 
 def richText(parent, default=""):
     _require_interp(); _require_wx()
+    try:
+        import wx.richtext
+    except Exception as e:
+        raise GUIError("richText unavailable: {}".format(e),
+                       hint="wxPython build may lack the richtext module")
     ctrl = wx.richtext.RichTextCtrl(_wx_parent(parent), value=as_str(default))
     return MSRichText(ctrl)
 
@@ -3444,7 +3746,7 @@ def slider(parent, min_=0, max_=100, value=50):
 
 def spinCtrl(parent, min_=0, max_=100, value=0):
     _require_interp(); _require_wx()
-    sc = wx.SpinCtrl(_wx_parent(parent), value=int(as_num(value, 0)),
+    sc = wx.SpinCtrl(_wx_parent(parent), value=str(int(as_num(value, 0))),
                      min=int(as_num(min_, 0)), max=int(as_num(max_, 100)))
     return MSSpinCtrl(sc)
 
@@ -3461,7 +3763,9 @@ def progressBar(parent, max_=100):
 
 def notebook(parent):
     _require_interp(); _require_wx()
-    return MSNoteBook(wx.Notebook(_wx_parent(parent)))
+    nb_wx = wx.Notebook(_wx_parent(parent))
+    _ALL_NOTEBOOKS.append(weakref.ref(nb_wx))
+    return MSNoteBook(nb_wx)
 
 
 def tabs(parent):
@@ -3519,9 +3823,19 @@ def hyperlink(parent, text="", url=""):
 
 def calendar(parent):
     _require_interp(); _require_wx()
+    # CalendarCtrl lives in the wx.calendar submodule on some wxPython
+    # builds and in wx.adv on others (e.g. Phoenix on Windows).
+    ctrl = None
     try:
         import wx.calendar
         ctrl = wx.calendar.CalendarCtrl(_wx_parent(parent))
+    except ImportError:
+        try:
+            import wx.adv
+            ctrl = wx.adv.CalendarCtrl(_wx_parent(parent))
+        except Exception as e:
+            raise GUIError("calendar unavailable: {}".format(e),
+                           hint="wxPython build may lack the calendar module")
     except Exception as e:
         raise GUIError("calendar unavailable: {}".format(e),
                        hint="wxPython build may lack the calendar module")
@@ -3815,7 +4129,7 @@ def inputBox(prompt, default="", cb=NULL):
     val = dlg.GetValue() if ok else ""
     dlg.Destroy()
     if cb is not NULL and cb is not None:
-        _invoke_callback(cb, [val if ok else NULL])
+        _invoke_callback(cb, val if ok else NULL)
     return val
 
 
@@ -3865,7 +4179,7 @@ def colourDialog(initial=(0, 0, 0), cb=NULL):
         dlg.Destroy()
         result = MSMap({"r": col.Red(), "g": col.Green(), "b": col.Blue()})
         if cb is not NULL and cb is not None:
-            _invoke_callback(cb, [result])
+            _invoke_callback(cb, result)
         return result
     dlg.Destroy()
     return NULL
@@ -3879,10 +4193,10 @@ def fontDialog(initial=NULL, cb=NULL):
         dlg.Destroy()
         result = MSMap({"face": f.GetFaceName(),
                         "pointSize": f.GetPointSize(),
-                        "bold": 1 if f.GetWeight() > wx.NORMAL_WEIGHT else 0,
-                        "italic": 1 if f.GetStyle() == wx.ITALIC else 0})
+                        "bold": 1 if f.GetWeight() > _FONTWEIGHT_NORMAL else 0,
+                        "italic": 1 if f.GetStyle() == _FONTSTYLE_ITALIC else 0})
         if cb is not NULL and cb is not None:
-            _invoke_callback(cb, [result])
+            _invoke_callback(cb, result)
         return result
     dlg.Destroy()
     return NULL
@@ -3992,6 +4306,12 @@ GAP   = 12
 # Sizer flag constants
 # ===========================================================================
 
+# Sizer proportion (not a wx flag -- the same in every engine):
+# gui.NONE keeps the widget at its natural size along the sizer's major
+# axis; gui.STRETCH shares the remaining space (proportion 1).
+NONE                  = 0
+STRETCH               = 1
+
 EXPAND                = 0x0001
 ALL                   = 0x0004 | 0x0008 | 0x0010 | 0x0020
 LEFT                  = 0x0004
@@ -4010,6 +4330,10 @@ SHAPED                = 0x4000
 FIXED                 = 0x8000
 BORDER_DEFAULT        = 0x0000
 BORDER_NONE           = 0x0040
+
+
+# Side-bit mask used by MSSizer.add's border default (see above).
+_SIDE_FLAGS = LEFT | RIGHT | TOP | BOTTOM
 
 
 if _WX_AVAILABLE:

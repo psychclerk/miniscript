@@ -23,6 +23,8 @@ unsafe impl Send for SendPtr {}
 pub struct MsApp {
     st: SharedState,
     ptr: SendPtr,
+    /// `frame.center()` honoured once, on the first rendered frame.
+    center_done: bool,
 }
 
 pub fn run_app(st: SharedState, ptr: *mut Interp) -> Result<(), String> {
@@ -43,7 +45,7 @@ pub fn run_app(st: SharedState, ptr: *mut Interp) -> Result<(), String> {
     eframe::run_native(
         "MiniScript",
         opts,
-        Box::new(move |_cc| Ok(Box::new(MsApp { st, ptr: SendPtr(ptr) }))),
+        Box::new(move |_cc| Ok(Box::new(MsApp { st, ptr: SendPtr(ptr), center_done: false }))),
     )
     .map_err(|e| format!("could not open the GUI window: {}", e))
 }
@@ -149,6 +151,65 @@ impl MsApp {
     pub fn do_update(&mut self, ctx: &egui::Context) {
         self.handle_accelerators(ctx);
         let st = self.st.clone();
+
+        // frame.center(): once the monitor is known (first frame), place
+        // the window in the centre of its monitor. Both monitor_size and
+        // OuterPosition are in logical points. Python parity: wx's
+        // frame.Centre(), called by ide.txt / notepad_ide.txt / demogui.txt.
+        if !self.center_done && st.borrow().center {
+            let (monitor, inner) = ctx
+                .input(|i| (i.viewport().monitor_size, i.screen_rect.size()));
+            if let Some(monitor) = monitor {
+                let pos = egui::Pos2::new(
+                    (monitor.x - inner.x).max(0.0) / 2.0,
+                    (monitor.y - inner.y).max(0.0) / 2.0,
+                );
+                ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(pos));
+                self.center_done = true;
+            }
+        }
+
+        // frame.iconize()/maximize()/restore(): dispatch the deferred window
+        // action (queued by the objects layer) on this frame.
+        let act = st.borrow_mut().pending_action.take();
+        match act {
+            Some(ViewportAction::Minimize) => {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+            }
+            Some(ViewportAction::Maximize) => {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
+            }
+            Some(ViewportAction::Restore) => {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(false));
+            }
+            None => {}
+        }
+
+        // frame.onResize(fn) / frame.onDpiChanged(fn): compare the live client
+        // size (logical points) and scale factor with the last seen values.
+        let (inner, ppp) = ctx.input(|i| {
+            let r = i.viewport().inner_rect.unwrap_or(Rect::NOTHING);
+            (r.size(), i.pixels_per_point)
+        });
+        if inner.x > 0.0 && inner.y > 0.0 {
+            let (lw, ls) = {
+                let s = st.borrow();
+                (s.window_size, s.scale)
+            };
+            if lw.0 != inner.x || lw.1 != inner.y {
+                st.borrow_mut().window_size = (inner.x, inner.y);
+                if let Some(f) = st.borrow().on_resize.clone() {
+                    st.borrow_mut().queue_call(f, vec![]);
+                }
+            }
+            if (ls - ppp as f64).abs() > 1e-6 {
+                st.borrow_mut().scale = ppp as f64;
+                if let Some(f) = st.borrow().on_dpi_changed.clone() {
+                    st.borrow_mut().queue_call(f, vec![]);
+                }
+            }
+        }
 
         let close_req = ctx.input(|i| i.viewport().close_requested());
         if close_req {
@@ -405,7 +466,7 @@ impl MsApp {
         let Some(menus) = menus else { return };
         let snapshot = menus.borrow().clone();
         for m in &snapshot {
-            for item in &m.items {
+            for item in m.items.borrow().iter() {
                 let Some(combo) = &item.accel else { continue };
                 let Some(f) = &item.cb else { continue };
                 let Some((key, ctrl, shift, alt)) = parse_accel(combo) else { continue };
@@ -472,19 +533,7 @@ impl MsApp {
             ui.horizontal(|ui| {
                 for m in snapshot {
                     ui.menu_button(&m.title, |ui| {
-                        for item in &m.items {
-                            if item.sep {
-                                ui.separator();
-                                continue;
-                            }
-                            let label = item.label.replace('\t', "    ");
-                            if ui.button(label).clicked() {
-                                ui.close_menu();
-                                if let Some(f) = &item.cb {
-                                    st.borrow_mut().queue_call(f.clone(), vec![]);
-                                }
-                            }
-                        }
+                        render_menu_items(ui, &st, &m.items);
                     });
                 }
             });
@@ -507,17 +556,35 @@ impl MsApp {
         }
         egui::TopBottomPanel::top("ms_toolbar").show(ctx, |ui| {
             ui.horizontal(|ui| {
-                for t in tools {
+                for (ti, t) in tools.iter().enumerate() {
                     if t.sep {
                         ui.separator();
                         continue;
                     }
-                    let btn = egui::Button::new(t.label.clone());
+                    // addCheckTool(): render the checked state in the label.
+                    let label = if t.checkable {
+                        format!("{} {}", if t.checked { "\u{2611}" } else { "\u{2610}" }, t.label)
+                    } else {
+                        t.label.clone()
+                    };
+                    let btn = egui::Button::new(label);
                     let mut resp = ui.add_enabled(t.enabled, btn);
                     if !t.tip.is_empty() {
                         resp = resp.on_hover_text(t.tip.clone());
                     }
                     if resp.clicked() && t.enabled {
+                        if t.checkable {
+                            // toggleTool()/clicking flips the stored state.
+                            let new_checked = !t.checked;
+                            st.borrow_mut().get_mut(tid).map(|k| match k {
+                                Kind::ToolBar { tools } => {
+                                    if let Some(t) = tools.get_mut(ti) {
+                                        t.checked = new_checked;
+                                    }
+                                },
+                                _ => {},
+                            });
+                        }
                         if let Some(f) = &t.cb {
                             st.borrow_mut().queue_call(f.clone(), vec![]);
                         }
@@ -549,6 +616,48 @@ impl MsApp {
     }
 }
 
+/// Renders the items of one wx menu (recursive for addSubMenu). `items` is
+/// the shared item list, so check-item clicks can write the new state back.
+fn render_menu_items(ui: &mut egui::Ui, st: &SharedState, items: &std::rc::Rc<std::cell::RefCell<Vec<MenuItemDef>>>) {
+    let snapshot = items.borrow().clone();
+    for (i, item) in snapshot.iter().enumerate() {
+        if item.sep {
+            ui.separator();
+            continue;
+        }
+        let mut label = item.label.replace('\t', "    ");
+        if let Some(a) = &item.accel {
+            label.push_str("    ");
+            label.push_str(a);
+        }
+        if let Some(sub) = &item.sub {
+            ui.menu_button(label, |ui| render_menu_items(ui, st, sub));
+            continue;
+        }
+        if let Some(on) = item.checked {
+            // Checkable item (menu.checkItem): a checkbox that toggles the
+            // stored state and fires the item callback, keeping the menu open
+            // like wx does.
+            let mut v = on;
+            let resp = ui.add_enabled(item.enabled, egui::Checkbox::new(&mut v, label));
+            if resp.changed() {
+                items.borrow_mut()[i].checked = Some(v);
+                if let Some(f) = &item.cb {
+                    st.borrow_mut().queue_call(f.clone(), vec![]);
+                }
+            }
+        } else {
+            let resp = ui.add_enabled(item.enabled, egui::Button::new(label));
+            if resp.clicked() && item.enabled {
+                ui.close_menu();
+                if let Some(f) = &item.cb {
+                    st.borrow_mut().queue_call(f.clone(), vec![]);
+                }
+            }
+        }
+    }
+}
+
 fn fire_binds(st: &SharedState, binds: &[(String, Value)], ev: &str) {
     for (n, f) in binds {
         if n == ev {
@@ -560,9 +669,36 @@ fn fire_binds(st: &SharedState, binds: &[(String, Value)], ev: &str) {
 // ------------------------------------------------------------- rendering ---
 
 fn render_inner(ui: &mut Ui, st: &SharedState, id: usize) {
+    let meta = st.borrow().meta_get(id);
+    if !meta.shown {
+        return;
+    }
+    // gui.scrolledWindow: content scrolls when it exceeds the pane
+    // (wx.ScrolledWindow parity; setScrollRate is stored for API parity --
+    // egui derives the wheel step from the content itself).
+    if meta.scrolled {
+        ScrollArea::both()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                let desc: Option<Desc> = st.borrow_mut().get(id).map(describe);
+                if let Some(d) = desc {
+                    if meta.enabled {
+                        render_desc(ui, st, id, d);
+                    } else {
+                        ui.add_enabled_ui(false, |ui| render_desc(ui, st, id, d));
+                    }
+                }
+            });
+        return;
+    }
     let desc: Option<Desc> = st.borrow_mut().get(id).map(describe);
     if let Some(d) = desc {
-        render_desc(ui, st, id, d);
+        if meta.enabled {
+            render_desc(ui, st, id, d);
+        } else {
+            // widget.setEnabled(false): render the subtree greyed out
+            ui.add_enabled_ui(false, |ui| render_desc(ui, st, id, d));
+        }
     }
 }
 
@@ -581,6 +717,12 @@ enum Desc {
         on_change: Option<Value>,
         on_enter: Option<Value>,
         pending_focus: bool,
+        /// searchCtrl extras (wx.SearchCtrl parity).
+        max_len: i64,
+        on_search: Option<Value>,
+        on_cancel: Option<Value>,
+        show_cancel: bool,
+        show_search: bool,
     },
     MultiText {
         text: String,
@@ -625,6 +767,10 @@ enum Desc {
     DirPicker(String),
     FilePicker(String, bool),
     HtmlView(String, bool),
+    Spacer(f32),
+    WebView {
+        url: String,
+    },
     GridView {
         rows: usize,
         cols: usize,
@@ -653,7 +799,20 @@ fn describe(k: &Kind) -> Desc {
         Kind::StaticLine { .. } => Desc::StaticLine,
         Kind::Button { text, .. } => Desc::Button(text.clone()),
         Kind::Toggle { text, on } => Desc::Toggle(text.clone(), *on),
-        Kind::TextField { text, password, hint, on_change, on_enter, pending_focus } => {
+        Kind::TextField {
+            text,
+            password,
+            hint,
+            on_change,
+            on_enter,
+            pending_focus,
+            max_len,
+            on_search,
+            on_cancel,
+            show_cancel,
+            show_search,
+            ..
+        } => {
             Desc::TextField {
                 text: text.clone(),
                 password: *password,
@@ -661,6 +820,11 @@ fn describe(k: &Kind) -> Desc {
                 on_change: on_change.clone(),
                 on_enter: on_enter.clone(),
                 pending_focus: *pending_focus,
+                max_len: *max_len,
+                on_search: on_search.clone(),
+                on_cancel: on_cancel.clone(),
+                show_cancel: *show_cancel,
+                show_search: *show_search,
             }
         }
         Kind::MultiText {
@@ -713,7 +877,7 @@ fn describe(k: &Kind) -> Desc {
             on_activate: on_activate.clone(),
         },
         Kind::Spin { min, max, val, on_change } => Desc::Spin(*min, *max, *val, on_change.clone()),
-        Kind::ImageWidget { path } => Desc::Image(path.clone()),
+        Kind::ImageWidget { path, .. } => Desc::Image(path.clone()),
         Kind::Hyperlink { text, url } => Desc::Hyperlink(text.clone(), url.clone()),
         Kind::DatePicker { y, m, d, on_change } => Desc::DatePicker(*y, *m, *d, on_change.clone()),
         Kind::TimePicker { h, m, s, on_change } => Desc::TimePicker(*h, *m, *s, on_change.clone()),
@@ -725,6 +889,8 @@ fn describe(k: &Kind) -> Desc {
         Kind::DirPicker { path } => Desc::DirPicker(path.clone()),
         Kind::FilePicker { path, save } => Desc::FilePicker(path.clone(), *save),
         Kind::HtmlView { content, markdown } => Desc::HtmlView(content.clone(), *markdown),
+        Kind::Spacer { size } => Desc::Spacer(*size),
+        Kind::WebView { url, .. } => Desc::WebView { url: url.clone() },
         Kind::GridView {
             rows,
             cols,
@@ -753,8 +919,22 @@ fn describe(k: &Kind) -> Desc {
 fn render_desc(ui: &mut Ui, st: &SharedState, id: usize, d: Desc) {
     match d {
         Desc::Panel(sizer) => {
-            if let Some(sz) = sizer {
-                render_inner(ui, st, sz);
+            let bg = st.borrow().meta_get(id).bg;
+            match bg {
+                Some([r, g, b]) => {
+                    egui::Frame::none()
+                        .fill(egui::Color32::from_rgb(r, g, b))
+                        .show(ui, |ui| {
+                            if let Some(sz) = sizer {
+                                render_inner(ui, st, sz);
+                            }
+                        });
+                }
+                None => {
+                    if let Some(sz) = sizer {
+                        render_inner(ui, st, sz);
+                    }
+                }
             }
         }
         Desc::BoxSizer { vertical, items } => render_box(ui, st, vertical, items),
@@ -769,7 +949,13 @@ fn render_desc(ui: &mut Ui, st: &SharedState, id: usize, d: Desc) {
             });
         }
         Desc::Label(text) => {
-            ui.label(text);
+            let fg = st.borrow().meta_get(id).fg;
+            match fg {
+                Some([r, g, b]) => ui.label(
+                    egui::RichText::new(text).color(egui::Color32::from_rgb(r, g, b)),
+                ),
+                None => ui.label(text),
+            };
         }
         Desc::StaticLine => {
             ui.separator();
@@ -808,34 +994,87 @@ fn render_desc(ui: &mut Ui, st: &SharedState, id: usize, d: Desc) {
                 });
             }
         }
-        Desc::TextField { text, password, hint, on_change, on_enter, pending_focus } => {
-            let mut t = text;
-            let edit = egui::TextEdit::singleline(&mut t)
-                .password(password)
-                .hint_text(hint);
-            let resp = ui.add(edit);
-            if pending_focus {
-                resp.request_focus();
-                st.borrow_mut().get_mut(id).map(|k| match k {
-                    Kind::TextField { pending_focus: pf, .. } => *pf = false,
-                    _ => {}
-                });
-            }
-            let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            if resp.changed() || enter {
-                st.borrow_mut().get_mut(id).map(|k| match k {
-                    Kind::TextField { text, .. } => *text = t.clone(),
-                    _ => {}
-                });
-            }
-            if resp.changed() {
-                if let Some(f) = on_change {
-                    st.borrow_mut().queue_call(f, vec![]);
+        Desc::TextField { text, password, hint, on_change, on_enter, pending_focus, max_len, on_search, on_cancel, show_cancel, show_search } => {
+            // searchCtrl parity: a search field renders a magnifier and a
+            // cancel button, honours setMaxLength, and fires onSearch on
+            // Enter / magnifier click and onCancel on the cancel button.
+            let is_search = on_search.is_some() || show_cancel || show_search;
+            let fire = |st: &SharedState, f: &Option<Value>| {
+                if let Some(f) = f {
+                    st.borrow_mut().queue_call(f.clone(), vec![]);
                 }
-            }
-            if enter {
-                if let Some(f) = on_enter {
-                    st.borrow_mut().queue_call(f, vec![]);
+            };
+            let field = |ui: &mut egui::Ui, st: &SharedState, text: &str| -> (egui::Response, String) {
+                let mut t = text.to_string();
+                let edit = egui::TextEdit::singleline(&mut t)
+                    .password(password)
+                    .hint_text(hint)
+                    .char_limit(if max_len > 0 { max_len as usize } else { usize::MAX });
+                let resp = ui.add(edit);
+                if pending_focus {
+                    resp.request_focus();
+                    st.borrow_mut().get_mut(id).map(|k| match k {
+                        Kind::TextField { pending_focus: pf, .. } => *pf = false,
+                        _ => {}
+                    });
+                }
+                (resp, t)
+            };
+            if is_search {
+                let (resp, t) = ui
+                    .with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        if show_search {
+                            ui.label("\u{1f50d}");
+                        }
+                        field(ui, st, &text)
+                    })
+                    .inner;
+                let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if resp.changed() || enter {
+                    st.borrow_mut().get_mut(id).map(|k| match k {
+                        Kind::TextField { text, .. } => *text = t.clone(),
+                        _ => {}
+                    });
+                }
+                if resp.changed() {
+                    if let Some(f) = on_change {
+                        st.borrow_mut().queue_call(f, vec![]);
+                    }
+                }
+                if enter {
+                    if let Some(f) = on_enter {
+                        st.borrow_mut().queue_call(f, vec![]);
+                    }
+                    // wx SearchCtrl: Enter raises the search event.
+                    fire(st, &on_search);
+                }
+                if show_cancel {
+                    if ui.small_button("\u{2715}").clicked() {
+                        st.borrow_mut().get_mut(id).map(|k| match k {
+                            Kind::TextField { text, .. } => *text = String::new(),
+                            _ => {}
+                        });
+                        fire(st, &on_cancel);
+                    }
+                }
+            } else {
+                let (resp, t) = field(ui, st, &text);
+                let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if resp.changed() || enter {
+                    st.borrow_mut().get_mut(id).map(|k| match k {
+                        Kind::TextField { text, .. } => *text = t.clone(),
+                        _ => {}
+                    });
+                }
+                if resp.changed() {
+                    if let Some(f) = on_change {
+                        st.borrow_mut().queue_call(f, vec![]);
+                    }
+                }
+                if enter {
+                    if let Some(f) = on_enter {
+                        st.borrow_mut().queue_call(f, vec![]);
+                    }
                 }
             }
         }
@@ -1090,8 +1329,13 @@ fn render_desc(ui: &mut Ui, st: &SharedState, id: usize, d: Desc) {
             }
         }
         Desc::Gauge(max, val) => {
-            let frac = if max > 0.0 { (val / max).clamp(0.0, 1.0) as f32 } else { 0.0 };
-            ui.add(egui::ProgressBar::new(frac).show_percentage());
+            if max <= 0.0 {
+                // Python parity: progressBar range 0 = indeterminate (Pulse)
+                ui.add(egui::Spinner::new().size(18.0));
+            } else {
+                let frac = (val / max).clamp(0.0, 1.0) as f32;
+                ui.add(egui::ProgressBar::new(frac).show_percentage());
+            }
         }
         Desc::ListBox(items, sel) => {
             ScrollArea::vertical()
@@ -1489,6 +1733,19 @@ fn render_desc(ui: &mut Ui, st: &SharedState, id: usize, d: Desc) {
                     ui.label(RichText::new(if text.is_empty() { " ".to_string() } else { text }));
                 });
         }
+        Desc::Spacer(size) => {
+            ui.add_space(size);
+        }
+        Desc::WebView { url } => {
+            ui.horizontal(|ui| {
+                ui.label("URL:");
+                ui.monospace(url.clone());
+            });
+            ui.separator();
+            ui.label("Native web content is not rendered by the egui engine.");
+            ui.label("loadURL/getTitle/runScript operate on the URL state;");
+            ui.label("onNavigate/onLoaded callbacks fire from script calls.");
+        }
         Desc::GridView { rows, cols, cells, col_labels, row_labels, col_widths, editable, on_cell_change, on_cell_select } => {
             ScrollArea::both()
                 .id_salt(("gridview", id))
@@ -1757,22 +2014,38 @@ fn render_box(ui: &mut Ui, st: &SharedState, vertical: bool, items: Vec<SizerIte
     let wrap: Box<dyn FnOnce(&mut Ui)> = if vertical {
         Box::new(|ui: &mut Ui| {
             for (idx, it) in items.iter().enumerate() {
+                // wx sizer semantics: the proportion shares the space along
+                // the MAJOR axis (height here); wx.EXPAND stretches the item
+                // across the MINOR axis (the full width) -- even with
+                // proportion 0, which is how notebook row panels are added.
                 let prop_sum: i64 = items[idx..]
                     .iter()
-                    .filter(|x| x.flags & EXPAND != 0 && x.proportion > 0)
+                    .filter(|x| x.proportion > 0)
                     .map(|x| x.proportion)
                     .sum();
-                if it.flags & EXPAND != 0 && it.proportion > 0 && prop_sum > 0 {
-                    let avail = ui.available_size();
-                    let sp = ui.spacing().item_spacing.y;
+                let avail = ui.available_size();
+                let sp = ui.spacing().item_spacing.y;
+                if it.proportion > 0 && prop_sum > 0 {
                     let h = avail.y / prop_sum as f32 * it.proportion as f32 - sp;
-                    let r = ui.allocate_ui(Vec2::new(avail.x, h.max(20.0)), |ui| {
-                        render_inner(ui, st, it.widget);
-                        ui.min_rect()
-                    });
+                    let w = if it.flags & EXPAND != 0 { avail.x } else { 0.0 };
+                    let r = ui.allocate_ui_with_layout(
+                        Vec2::new(w, h.max(20.0)),
+                        egui::Layout::top_down(egui::Align::LEFT),
+                        |ui| {
+                            render_inner(ui, st, it.widget);
+                            ui.min_rect()
+                        },
+                    );
                     if tracing() {
                         eprintln!("[vbox {}] item {} avail={:?} h={:?} min={:?} cursor_after={:?}", idx, it.widget, avail, h, r.inner, ui.cursor());
                     }
+                } else if it.flags & EXPAND != 0 {
+                    // wx.EXPAND with proportion 0: full width, natural height.
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(avail.x, 0.0),
+                        egui::Layout::top_down(egui::Align::LEFT).with_cross_justify(true),
+                        |ui| render_inner(ui, st, it.widget),
+                    );
                 } else {
                     render_inner(ui, st, it.widget);
                 }
@@ -1784,16 +2057,26 @@ fn render_box(ui: &mut Ui, st: &SharedState, vertical: bool, items: Vec<SizerIte
             for (idx, it) in items.iter().enumerate() {
                 let prop_sum: i64 = items[idx..]
                     .iter()
-                    .filter(|x| x.flags & EXPAND != 0 && x.proportion > 0)
+                    .filter(|x| x.proportion > 0)
                     .map(|x| x.proportion)
                     .sum();
-                if it.flags & EXPAND != 0 && it.proportion > 0 && prop_sum > 0 {
+                if it.proportion > 0 && prop_sum > 0 {
+                    // Major direction: width shared by proportion. The height
+                    // stays natural: in wx a horizontal row's height is the
+                    // max natural height of its items -- NOT the whole page
+                    // (allocating avail.y here made single-line fields in a
+                    // row swallow the entire remaining page). With wx.EXPAND
+                    // the item fills the allocated width; main_justify makes
+                    // the leaf widget (e.g. the TextEdit) do the same.
                     let avail = ui.available_size();
                     let sp = ui.spacing().item_spacing.x;
                     let w = avail.x / prop_sum as f32 * it.proportion as f32 - sp;
-                    ui.allocate_ui(Vec2::new(w.max(20.0), avail.y), |ui| {
-                        render_inner(ui, st, it.widget)
-                    });
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(w.max(20.0), 0.0),
+                        egui::Layout::left_to_right(egui::Align::Center)
+                            .with_main_justify(it.flags & EXPAND != 0),
+                        |ui| render_inner(ui, st, it.widget),
+                    );
                 } else {
                     render_inner(ui, st, it.widget);
                 }
@@ -1810,7 +2093,6 @@ fn render_box(ui: &mut Ui, st: &SharedState, vertical: bool, items: Vec<SizerIte
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::state::*;
     use std::cell::RefCell;
     use std::rc::Rc;
 
@@ -1846,6 +2128,11 @@ mod tests {
                 sel_start: 0, sel_end: 0, pending_range: None, pending_scroll: false,
                 pending_focus: false, wrap: true, undo_stack: Vec::new(),
                 redo_stack: Vec::new(), last_edit: 0.0,
+                            style_bold: false,
+                            style_italic: false,
+                            style_underline: false,
+                            style_size: 12.0,
+                            text_colour: None,
             });
             let editor_sizer = s.add_widget(Kind::BoxSizer { vertical: true, items: vec![it(editor, 1, EXPAND)] });
             let editor_panel = s.add_widget(Kind::Panel { sizer: Some(editor_sizer), dialog: None });
@@ -1860,6 +2147,11 @@ mod tests {
             let search = s.add_widget(Kind::TextField {
                 text: String::new(), password: false, hint: String::new(),
                 on_change: None, on_enter: None, pending_focus: false,
+                            max_len: 0,
+                            on_search: None,
+                            on_cancel: None,
+                            show_cancel: true,
+                            show_search: true,
             });
             let fnlist = s.add_widget(Kind::ListBox {
                 items: vec!["fn one".to_string(), "fn two".to_string()],
@@ -1883,6 +2175,11 @@ mod tests {
                 sel_start: 0, sel_end: 0, pending_range: None, pending_scroll: false,
                 pending_focus: false, wrap: true, undo_stack: Vec::new(),
                 redo_stack: Vec::new(), last_edit: 0.0,
+                            style_bold: false,
+                            style_italic: false,
+                            style_underline: false,
+                            style_size: 12.0,
+                            text_colour: None,
             });
             let out_sizer = s.add_widget(Kind::BoxSizer {
                 vertical: true, items: vec![it(head_sizer, 0, 0), it(out_ed, 1, EXPAND)],
@@ -1949,6 +2246,11 @@ mod tests {
                 sel_start: 0, sel_end: 0, pending_range: None, pending_scroll: false,
                 pending_focus: false, wrap: true, undo_stack: Vec::new(),
                 redo_stack: Vec::new(), last_edit: 0.0,
+                            style_bold: false,
+                            style_italic: false,
+                            style_underline: false,
+                            style_size: 12.0,
+                            text_colour: None,
             });
             let sz = s.add_widget(Kind::BoxSizer { vertical: true, items: vec![it(ed, 1, EXPAND)] });
             root = s.add_widget(Kind::Panel { sizer: Some(sz), dialog: None });
@@ -1980,6 +2282,11 @@ mod tests {
                 binds: vec![], sel_start: 0, sel_end: 0, pending_range: None,
                 pending_scroll: false, pending_focus: false, wrap: true,
                 undo_stack: Vec::new(), redo_stack: Vec::new(), last_edit: 0.0,
+                            style_bold: false,
+                            style_italic: false,
+                            style_underline: false,
+                            style_size: 12.0,
+                            text_colour: None,
             });
             let sz = s.add_widget(Kind::BoxSizer { vertical: true, items: vec![it(ed, 1, EXPAND)] });
             root = s.add_widget(Kind::Panel { sizer: Some(sz), dialog: None });
@@ -2014,7 +2321,7 @@ mod tests {
                 on_activate: None,
             });
             let spin = s.add_widget(Kind::Spin { min: 0, max: 10, val: 5, on_change: None });
-            let img = s.add_widget(Kind::ImageWidget { path: "missing.png".into() });
+            let img = s.add_widget(Kind::ImageWidget { path: "missing.png".into(), scale_mode: "fit".into() });
             let link = s.add_widget(Kind::Hyperlink { text: "egui".into(), url: "https://egui.rs".into() });
             let dp = s.add_widget(Kind::DatePicker { y: 2024, m: 6, d: 15, on_change: None });
             let tp = s.add_widget(Kind::TimePicker { h: 12, m: 30, s: 0, on_change: None });
@@ -2046,12 +2353,15 @@ mod tests {
             s.status_fields = 1;
             s.menu_bar = Some(Rc::new(RefCell::new(vec![MenuDef {
                 title: "File".into(),
-                items: vec![MenuItemDef {
+                items: Rc::new(RefCell::new(vec![MenuItemDef {
                     label: "Open\tCtrl+O".into(),
                     cb: None,
                     sep: false,
                     accel: Some("Ctrl+O".into()),
-                }],
+                    checked: None,
+                    enabled: true,
+                    sub: None,
+                }])),
             }])));
             let dlg_panel = |s: &mut GuiState, kind: DialogKind| {
                 let p = s.add_widget(Kind::Panel {
@@ -2071,7 +2381,7 @@ mod tests {
             dlg_panel(&mut s, DialogKind::Font { faces: vec!["Hack".into(), "serif".into()], sel: 0, size: 12.0, bold: false, italic: false, cb: None, target: Some(fp) });
             dlg_panel(&mut s, DialogKind::Prompt { prompt: "n?".into(), text: "1".into(), cb: None });
         }
-        let mut app = MsApp { st: st.clone(), ptr: SendPtr(std::ptr::null_mut()) };
+        let mut app = MsApp { st: st.clone(), ptr: SendPtr(std::ptr::null_mut()), center_done: false };
         st.borrow_mut().running = true;
         let ctx = egui::Context::default();
         for pass in 0..4 {

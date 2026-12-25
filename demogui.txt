@@ -178,12 +178,11 @@ tb.addTool("Quit", @quitDemo, null, "Leave the demo")
 // 5. Notebook scaffolding
 // ---------------------------------------------------------------------
 
-nb = gui.notebook(f)
 mainPanel = gui.panel(f)
+nb = gui.notebook(mainPanel)
 mainSizer = gui.boxSizer("vertical")
-mainSizer.add(nb, 1, gui.EXPAND)
+mainSizer.add(nb, gui.STRETCH, gui.EXPAND)
 mainPanel.setSizer(mainSizer)
-f.setPanel(mainPanel)
 
 // Each page: a panel with a vertical sizer. newPage returns [panel, sizer].
 newPage = function(title)
@@ -194,12 +193,12 @@ newPage = function(title)
     return [p, v]
 end function
 
-// A horizontal row panel inside a page sizer.
+// A horizontal row panel inside a page sizer. The row is added to the page
+// sizer by the section's layout phase, after its widgets are declared.
 newRow = function(page)
     row = gui.panel(page[0])
     h = gui.boxSizer("horizontal")
     row.setSizer(h)
-    page[1].add(row, 0, gui.EXPAND + gui.ALL, 4)
     return [row, h]
 end function
 
@@ -208,30 +207,40 @@ end function
 // ---------------------------------------------------------------------
 
 pgBasic = newPage("Basic")
-pgBasic[1].add(gui.label(pgBasic[0], "Labels, static lines, buttons, toggle, check and radio buttons, hyperlink."), 0, gui.ALL, 8)
-pgBasic[1].add(gui.staticLine(pgBasic[0]), 0, gui.EXPAND + gui.ALL, 4)
+
+// widgets
+lblBasic = gui.label(pgBasic[0], "Labels, static lines, buttons, toggle, check and radio buttons, hyperlink.")
+lnBasic = gui.staticLine(pgBasic[0])
 
 r1 = newRow(pgBasic)
 btnHello = gui.button(r1[0], "Say hello")
-r1[1].add(btnHello, 0, gui.ALL, 4)
-btnHello.onClick(function()
-    say("button clicked!")
-end function)
-
 tgl = gui.toggleButton(r1[0], "Toggle me")
-r1[1].add(tgl, 0, gui.ALL, 4)
-
 chk = gui.checkBox(r1[0], "Check me", 1)
-r1[1].add(chk, 0, gui.ALL, 4)
-
 radA = gui.radioButton(r1[0], "Radio A", 1)
-r1[1].add(radA, 0, gui.ALL, 4)
 radB = gui.radioButton(r1[0], "Radio B")
-r1[1].add(radB, 0, gui.ALL, 4)
 
 r2 = newRow(pgBasic)
 btnRead = gui.button(r2[0], "Read control values")
-r2[1].add(btnRead, 0, gui.ALL, 4)
+hlink = gui.hyperlink(r2[0], "MiniScript.org", "https://miniscript.org")
+
+// layout
+pgBasic[1].add(lblBasic, gui.NONE, gui.NONE, gui.PAD_M)
+pgBasic[1].add(lnBasic, gui.NONE, gui.EXPAND, gui.PAD_S)
+pgBasic[1].add(r1[0], gui.NONE, gui.EXPAND, gui.PAD_S)
+r1[1].add(btnHello, gui.NONE, gui.NONE, gui.PAD_S)
+r1[1].add(tgl, gui.NONE, gui.NONE, gui.PAD_S)
+r1[1].add(chk, gui.NONE, gui.NONE, gui.PAD_S)
+r1[1].add(radA, gui.NONE, gui.NONE, gui.PAD_S)
+r1[1].add(radB, gui.NONE, gui.NONE, gui.PAD_S)
+pgBasic[1].add(r2[0], gui.NONE, gui.EXPAND, gui.PAD_S)
+r2[1].add(btnRead, gui.NONE, gui.NONE, gui.PAD_S)
+r2[1].add(hlink, gui.NONE, gui.NONE, gui.PAD_M)
+pgBasic[1].addStretchSpacer()
+
+// handlers
+btnHello.onClick(function()
+    say("button clicked!")
+end function)
 btnRead.onClick(function()
     if tgl.getValue() == 1 then
         t = "on"
@@ -246,78 +255,95 @@ btnRead.onClick(function()
     say("toggle: " + t + ", check: " + chk.getValue() + ", radio: " + rd)
 end function)
 
-hlink = gui.hyperlink(r2[0], "MiniScript.org", "https://miniscript.org")
-r2[1].add(hlink, 0, gui.ALL, 8)
-
-pgBasic[1].addStretchSpacer(1)
-
 // ---------------------------------------------------------------------
 // 7. Page: Text entry
 // ---------------------------------------------------------------------
 
 pgText = newPage("Text")
-pgText[1].add(gui.label(pgText[0], "Single-line, search, multi-line and rich text. Type to see change events in the status bar; press Enter in the first field for onEnter."), 0, gui.ALL, 8)
+
+// widgets
+lblText = gui.label(pgText[0], "Single-line, search, multi-line and rich text. Type to see change events in the status bar; press Enter in the first field for onEnter.")
 
 r3 = newRow(pgText)
-r3[1].add(gui.label(r3[0], "TextField:"), 0, gui.ALL, 4)
+lblField = gui.label(r3[0], "TextField:")
 txtName = gui.textField(r3[0], "edit me")
-r3[1].add(txtName, 1, gui.EXPAND + gui.ALL, 4)
+
+r4 = newRow(pgText)
+lblSearch = gui.label(r4[0], "Search:")
+txtSearch = gui.searchCtrl(r4[0], "")
+txtSearch.setDescriptiveText("type to filter")
+
+lblMulti = gui.label(pgText[0], "Multi-line:")
+txtMulti = gui.multilineText(pgText[0], "Line one\nLine two\nLine three")
+lblRich = gui.label(pgText[0], "Rich text:")
+txtRich = gui.richText(pgText[0], "Rich text control -- styled text area.")
+
+// layout
+pgText[1].add(lblText, gui.NONE, gui.NONE, gui.PAD_M)
+pgText[1].add(r3[0], gui.NONE, gui.EXPAND, gui.PAD_S)
+r3[1].add(lblField, gui.NONE, gui.NONE, gui.PAD_S)
+r3[1].add(txtName, gui.STRETCH, gui.EXPAND, gui.PAD_S)
+pgText[1].add(r4[0], gui.NONE, gui.EXPAND, gui.PAD_S)
+r4[1].add(lblSearch, gui.NONE, gui.NONE, gui.PAD_S)
+r4[1].add(txtSearch, gui.STRETCH, gui.EXPAND, gui.PAD_S)
+pgText[1].add(lblMulti, gui.NONE, gui.NONE, gui.PAD_S)
+pgText[1].add(txtMulti, gui.STRETCH, gui.EXPAND, gui.PAD_S)
+pgText[1].add(lblRich, gui.NONE, gui.NONE, gui.PAD_S)
+pgText[1].add(txtRich, gui.STRETCH, gui.EXPAND, gui.PAD_S)
+
+// handlers
 txtName.onChange(function(v = null)
     say("textField: " + txtName.getValue())
 end function)
 txtName.onEnter(function(v = null)
     say("textField Enter: " + txtName.getValue())
 end function)
-
-r4 = newRow(pgText)
-r4[1].add(gui.label(r4[0], "Search:"), 0, gui.ALL, 4)
-txtSearch = gui.searchCtrl(r4[0], "")
-txtSearch.setDescriptiveText("type to filter")
-r4[1].add(txtSearch, 1, gui.EXPAND + gui.ALL, 4)
 txtSearch.onChange(function(v = null)
     say("search: " + txtSearch.getValue())
 end function)
-
-pgText[1].add(gui.label(pgText[0], "Multi-line:"), 0, gui.ALL, 4)
-txtMulti = gui.multilineText(pgText[0], "Line one\nLine two\nLine three")
-pgText[1].add(txtMulti, 1, gui.EXPAND + gui.ALL, 4)
 txtMulti.onChange(function(v = null)
     say("multiline changed, length " + txtMulti.getValue().len)
 end function)
-
-pgText[1].add(gui.label(pgText[0], "Rich text:"), 0, gui.ALL, 4)
-txtRich = gui.richText(pgText[0], "Rich text control -- styled text area.")
-pgText[1].add(txtRich, 1, gui.EXPAND + gui.ALL, 4)
 
 // ---------------------------------------------------------------------
 // 8. Page: Choices (choice, comboBox, listBox)
 // ---------------------------------------------------------------------
 
 pgChoice = newPage("Choices")
-pgChoice[1].add(gui.label(pgChoice[0], "Dropdowns and list boxes."), 0, gui.ALL, 8)
+
+// widgets
+lblChoice = gui.label(pgChoice[0], "Dropdowns and list boxes.")
 
 r5 = newRow(pgChoice)
-r5[1].add(gui.label(r5[0], "Choice:"), 0, gui.ALL, 4)
+lblChoiceRow = gui.label(r5[0], "Choice:")
 dd = gui.choice(r5[0], ["Red", "Green", "Blue"])
-r5[1].add(dd, 1, gui.EXPAND + gui.ALL, 4)
-dd.onSelect(function(v = null)
-    say("choice: " + dd.getSelection())
-end function)
-
-r5[1].add(gui.label(r5[0], "ComboBox:"), 0, gui.ALL, 4)
+lblCombo = gui.label(r5[0], "ComboBox:")
 combo = gui.comboBox(r5[0], ["One", "Two", "Three"])
-r5[1].add(combo, 1, gui.EXPAND + gui.ALL, 4)
-combo.onSelect(function(v = null)
-    say("comboBox: " + combo.getSelection())
-end function)
 
-pgChoice[1].add(gui.label(pgChoice[0], "ListBox:"), 0, gui.ALL, 4)
+lblLb = gui.label(pgChoice[0], "ListBox:")
 lb = gui.listBox(pgChoice[0])
 lb.addItem("Alpha")
 lb.addItem("Beta")
 lb.addItem("Gamma")
 lb.addItem("Delta")
-pgChoice[1].add(lb, 1, gui.EXPAND + gui.ALL, 4)
+
+// layout
+pgChoice[1].add(lblChoice, gui.NONE, gui.NONE, gui.PAD_M)
+pgChoice[1].add(r5[0], gui.NONE, gui.EXPAND, gui.PAD_S)
+r5[1].add(lblChoiceRow, gui.NONE, gui.NONE, gui.PAD_S)
+r5[1].add(dd, gui.STRETCH, gui.EXPAND, gui.PAD_S)
+r5[1].add(lblCombo, gui.NONE, gui.NONE, gui.PAD_S)
+r5[1].add(combo, gui.STRETCH, gui.EXPAND, gui.PAD_S)
+pgChoice[1].add(lblLb, gui.NONE, gui.NONE, gui.PAD_S)
+pgChoice[1].add(lb, gui.STRETCH, gui.EXPAND, gui.PAD_S)
+
+// handlers
+dd.onSelect(function(v = null)
+    say("choice: " + dd.getSelection())
+end function)
+combo.onSelect(function(v = null)
+    say("comboBox: " + combo.getSelection())
+end function)
 lb.onSelect(function(v = null)
     say("listBox selected index " + lb.getSelection())
 end function)
@@ -330,74 +356,70 @@ end function)
 // ---------------------------------------------------------------------
 
 pgSlide = newPage("Sliders")
-pgSlide[1].add(gui.label(pgSlide[0], "Slider drives the gauge; spin control is independent."), 0, gui.ALL, 8)
 
+// widgets
+lblSlide = gui.label(pgSlide[0], "Slider drives the gauge; spin control is independent.")
 sld = gui.slider(pgSlide[0], 0, 100, 40)
-pgSlide[1].add(sld, 0, gui.EXPAND + gui.ALL, 8)
+
+r6 = newRow(pgSlide)
+lblSpin = gui.label(r6[0], "Spin:")
+spin = gui.spinCtrl(r6[0], 0, 100, 10)
+btnPulse = gui.button(r6[0], "Pulse bar")
+
+lblGauge = gui.label(pgSlide[0], "Gauge:")
+g1 = gui.gauge(pgSlide[0], 100)
+lblPb = gui.label(pgSlide[0], "Progress bar:")
+pb = gui.progressBar(pgSlide[0], 100)
+
+// initial values
+g1.setValue(40)
+pb.setValue(60)
+
+// layout
+pgSlide[1].add(lblSlide, gui.NONE, gui.NONE, gui.PAD_M)
+pgSlide[1].add(sld, gui.NONE, gui.EXPAND, gui.PAD_M)
+pgSlide[1].add(r6[0], gui.NONE, gui.EXPAND, gui.PAD_S)
+r6[1].add(lblSpin, gui.NONE, gui.NONE, gui.PAD_S)
+r6[1].add(spin, gui.NONE, gui.NONE, gui.PAD_S)
+r6[1].add(btnPulse, gui.NONE, gui.NONE, gui.PAD_S)
+pgSlide[1].add(lblGauge, gui.NONE, gui.NONE, gui.PAD_S)
+pgSlide[1].add(g1, gui.NONE, gui.EXPAND, gui.PAD_S)
+pgSlide[1].add(lblPb, gui.NONE, gui.NONE, gui.PAD_S)
+pgSlide[1].add(pb, gui.NONE, gui.EXPAND, gui.PAD_S)
+
+// handlers
 sld.onChange(function(v = null)
     g1.setValue(sld.getValue())
     say("slider: " + sld.getValue())
 end function)
-
-r6 = newRow(pgSlide)
-r6[1].add(gui.label(r6[0], "Spin:"), 0, gui.ALL, 4)
-spin = gui.spinCtrl(r6[0], 0, 100, 10)
-r6[1].add(spin, 0, gui.ALL, 4)
 spin.onChange(function(v = null)
     say("spin: " + spin.getValue())
 end function)
-
-btnPulse = gui.button(r6[0], "Pulse bar")
-r6[1].add(btnPulse, 0, gui.ALL, 4)
 btnPulse.onClick(function()
     pb.pulse()
     say("progressBar pulsing")
 end function)
-
-pgSlide[1].add(gui.label(pgSlide[0], "Gauge:"), 0, gui.ALL, 4)
-g1 = gui.gauge(pgSlide[0], 100)
-g1.setValue(40)
-pgSlide[1].add(g1, 0, gui.EXPAND + gui.ALL, 4)
-
-pgSlide[1].add(gui.label(pgSlide[0], "Progress bar:"), 0, gui.ALL, 4)
-pb = gui.progressBar(pgSlide[0], 100)
-pb.setValue(60)
-pgSlide[1].add(pb, 0, gui.EXPAND + gui.ALL, 4)
 
 // ---------------------------------------------------------------------
 // 10. Page: Lists and trees
 // ---------------------------------------------------------------------
 
 pgList = newPage("Lists")
-pgList[1].add(gui.label(pgList[0], "Report list view with columns, and a tree."), 0, gui.ALL, 8)
 
+// widgets
+lblList = gui.label(pgList[0], "Report list view with columns, and a tree.")
 lc = gui.listCtrl(pgList[0])
 lc.addColumn("Language", 180)
 lc.addColumn("Year", 80)
 lc.addRow(["MiniScript", 2018])
 lc.addRow(["Python", 1991])
 lc.addRow(["Rust", 2010])
-pgList[1].add(lc, 1, gui.EXPAND + gui.ALL, 4)
-lc.onSelect(function(v = null)
-    say("listCtrl row " + lc.getSelectedRow())
-end function)
 
 r7 = newRow(pgList)
 btnAddRow = gui.button(r7[0], "Add row")
-r7[1].add(btnAddRow, 0, gui.ALL, 4)
-btnAddRow.onClick(function()
-    lc.addRow(["New item", 2024])
-    say("listCtrl now has " + lc.getRowCount() + " rows")
-end function)
-
 btnCell = gui.button(r7[0], "Edit cell 0,0")
-r7[1].add(btnCell, 0, gui.ALL, 4)
-btnCell.onClick(function()
-    lc.setCell(0, 0, "MiniScript!")
-    say("cell (0,0) set")
-end function)
 
-pgList[1].add(gui.label(pgList[0], "Tree:"), 0, gui.ALL, 4)
+lblTree = gui.label(pgList[0], "Tree:")
 tr = gui.treeCtrl(pgList[0])
 tr.addItem("", "Fruits")
 tr.addItem("Fruits", "Apple")
@@ -406,7 +428,28 @@ tr.addItem("", "Animals")
 tr.addItem("Animals", "Cat")
 tr.addItem("Animals", "Dog")
 tr.expandAll()
-pgList[1].add(tr, 1, gui.EXPAND + gui.ALL, 4)
+
+// layout
+pgList[1].add(lblList, gui.NONE, gui.NONE, gui.PAD_M)
+pgList[1].add(lc, gui.STRETCH, gui.EXPAND, gui.PAD_S)
+pgList[1].add(r7[0], gui.NONE, gui.EXPAND, gui.PAD_S)
+r7[1].add(btnAddRow, gui.NONE, gui.NONE, gui.PAD_S)
+r7[1].add(btnCell, gui.NONE, gui.NONE, gui.PAD_S)
+pgList[1].add(lblTree, gui.NONE, gui.NONE, gui.PAD_S)
+pgList[1].add(tr, gui.STRETCH, gui.EXPAND, gui.PAD_S)
+
+// handlers
+lc.onSelect(function(v = null)
+    say("listCtrl row " + lc.getSelection())
+end function)
+btnAddRow.onClick(function()
+    lc.addRow(["New item", 2024])
+    say("listCtrl now has " + lc.getRowCount() + " rows")
+end function)
+btnCell.onClick(function()
+    lc.setCell(0, 0, "MiniScript!")
+    say("cell (0,0) set")
+end function)
 tr.onSelect(function(v = null)
     say("tree: " + tr.getSelection())
 end function)
@@ -416,26 +459,36 @@ end function)
 // ---------------------------------------------------------------------
 
 pgDate = newPage("Dates")
-pgDate[1].add(gui.label(pgDate[0], "Date picker, time picker and calendar. 'Show values' reads all three."), 0, gui.ALL, 8)
 
-pgDate[1].add(gui.label(pgDate[0], "Date picker:"), 0, gui.ALL, 4)
+// widgets
+lblDate = gui.label(pgDate[0], "Date picker, time picker and calendar. 'Show values' reads all three.")
+lblDp = gui.label(pgDate[0], "Date picker:")
 dp = gui.datePicker(pgDate[0])
-dp.setValue({"year": 2025, "month": 6, "day": 15})
-pgDate[1].add(dp, 0, gui.ALL, 4)
-
-pgDate[1].add(gui.label(pgDate[0], "Time picker:"), 0, gui.ALL, 4)
+lblTp = gui.label(pgDate[0], "Time picker:")
 tp = gui.timePicker(pgDate[0])
-tp.setValue(13, 45, 0)
-pgDate[1].add(tp, 0, gui.ALL, 4)
-
-pgDate[1].add(gui.label(pgDate[0], "Calendar:"), 0, gui.ALL, 4)
+lblCal = gui.label(pgDate[0], "Calendar:")
 cal = gui.calendar(pgDate[0])
-cal.setDate(2025, 6, 15)
-pgDate[1].add(cal, 1, gui.EXPAND + gui.ALL, 4)
 
 r8 = newRow(pgDate)
 btnDate = gui.button(r8[0], "Show values")
-r8[1].add(btnDate, 0, gui.ALL, 4)
+
+// initial values
+dp.setValue({"year": 2025, "month": 6, "day": 15})
+tp.setValue(13, 45, 0)
+cal.setDate(2025, 6, 15)
+
+// layout
+pgDate[1].add(lblDate, gui.NONE, gui.NONE, gui.PAD_M)
+pgDate[1].add(lblDp, gui.NONE, gui.NONE, gui.PAD_S)
+pgDate[1].add(dp, gui.NONE, gui.NONE, gui.PAD_S)
+pgDate[1].add(lblTp, gui.NONE, gui.NONE, gui.PAD_S)
+pgDate[1].add(tp, gui.NONE, gui.NONE, gui.PAD_S)
+pgDate[1].add(lblCal, gui.NONE, gui.NONE, gui.PAD_S)
+pgDate[1].add(cal, gui.STRETCH, gui.EXPAND, gui.PAD_S)
+pgDate[1].add(r8[0], gui.NONE, gui.EXPAND, gui.PAD_S)
+r8[1].add(btnDate, gui.NONE, gui.NONE, gui.PAD_S)
+
+// handlers
 btnDate.onClick(function()
     d = dp.getValue()
     t = tp.getValue()
@@ -448,31 +501,47 @@ end function)
 // ---------------------------------------------------------------------
 
 pgPick = newPage("Pickers")
-pgPick[1].add(gui.label(pgPick[0], "Colour, font, directory and file picker controls."), 0, gui.ALL, 8)
+
+// widgets
+lblPick = gui.label(pgPick[0], "Colour, font, directory and file picker controls.")
 
 r9 = newRow(pgPick)
-r9[1].add(gui.label(r9[0], "Colour:"), 0, gui.ALL, 4)
+lblColour = gui.label(r9[0], "Colour:")
 cp = gui.colourPicker(r9[0])
-cp.setColour(70, 130, 180)
-r9[1].add(cp, 0, gui.ALL, 4)
-
-r9[1].add(gui.label(r9[0], "Font:"), 0, gui.ALL, 4)
+lblFont = gui.label(r9[0], "Font:")
 fp = gui.fontPicker(r9[0])
-r9[1].add(fp, 1, gui.EXPAND + gui.ALL, 4)
 
 r10 = newRow(pgPick)
-r10[1].add(gui.label(r10[0], "Directory:"), 0, gui.ALL, 4)
+lblDir = gui.label(r10[0], "Directory:")
 dirp = gui.dirPicker(r10[0])
-r10[1].add(dirp, 1, gui.EXPAND + gui.ALL, 4)
 
 r11 = newRow(pgPick)
-r11[1].add(gui.label(r11[0], "File:"), 0, gui.ALL, 4)
+lblFile = gui.label(r11[0], "File:")
 filep = gui.filePicker(r11[0])
-r11[1].add(filep, 1, gui.EXPAND + gui.ALL, 4)
 
 r12 = newRow(pgPick)
 btnPick = gui.button(r12[0], "Show picker values")
-r12[1].add(btnPick, 0, gui.ALL, 4)
+
+// initial values
+cp.setColour(70, 130, 180)
+
+// layout
+pgPick[1].add(lblPick, gui.NONE, gui.NONE, gui.PAD_M)
+pgPick[1].add(r9[0], gui.NONE, gui.EXPAND, gui.PAD_S)
+r9[1].add(lblColour, gui.NONE, gui.NONE, gui.PAD_S)
+r9[1].add(cp, gui.NONE, gui.NONE, gui.PAD_S)
+r9[1].add(lblFont, gui.NONE, gui.NONE, gui.PAD_S)
+r9[1].add(fp, gui.STRETCH, gui.EXPAND, gui.PAD_S)
+pgPick[1].add(r10[0], gui.NONE, gui.EXPAND, gui.PAD_S)
+r10[1].add(lblDir, gui.NONE, gui.NONE, gui.PAD_S)
+r10[1].add(dirp, gui.STRETCH, gui.EXPAND, gui.PAD_S)
+pgPick[1].add(r11[0], gui.NONE, gui.EXPAND, gui.PAD_S)
+r11[1].add(lblFile, gui.NONE, gui.NONE, gui.PAD_S)
+r11[1].add(filep, gui.STRETCH, gui.EXPAND, gui.PAD_S)
+pgPick[1].add(r12[0], gui.NONE, gui.EXPAND, gui.PAD_S)
+r12[1].add(btnPick, gui.NONE, gui.NONE, gui.PAD_S)
+
+// handlers
 btnPick.onClick(function()
     c = cp.getColour()
     ft = fp.getSelectedFont()
@@ -484,54 +553,90 @@ end function)
 // ---------------------------------------------------------------------
 
 pgView = newPage("Views")
-pgView[1].add(gui.label(pgView[0], "Splitter with an HTML window and a Markdown view; below, a code editor with line numbers and MiniScript highlighting."), 0, gui.ALL, 8)
 
+// panels
 vs = gui.splitter(pgView[0])
 hw = gui.panel(vs)
 mdHost = gui.panel(vs)
-vs.splitHorizontally(hw, mdHost, 200)
 
-hwEd = gui.htmlWindow(hw, "<h2>HTML window</h2><p>Rendered with <b>gui.htmlWindow</b> -- supports basic HTML.</p>")
+// sizers
 hwSizer = gui.boxSizer("vertical")
-hwSizer.add(hwEd, 1, gui.EXPAND)
-hw.setSizer(hwSizer)
-
-md = gui.markdownView(mdHost, "# Markdown view\n\n- rendered from **Markdown**\n- via `gui.markdownView`")
 mdSizer = gui.boxSizer("vertical")
-mdSizer.add(md, 1, gui.EXPAND)
-mdHost.setSizer(mdSizer)
 
+// widgets
+lblView = gui.label(pgView[0], "Splitter with an HTML window and a Markdown view; below, a code editor with line numbers and MiniScript highlighting.")
+hwEd = gui.htmlWindow(hw, "<h2>HTML window</h2><p>Rendered with <b>gui.htmlWindow</b> -- supports basic HTML.</p>")
+md = gui.markdownView(mdHost, "# Markdown view\n\n- rendered from **Markdown**\n- via `gui.markdownView`")
 ed = gui.scintillaEditor(pgView[0], "// MiniScript code editor\nsay = function(msg)\n    print msg\nend function\nsay(\"highlighted!\")", "miniscript")
+
+// layout
+vs.splitHorizontally(hw, mdHost, 200)
 ed.setLineNumbers(1)
-pgView[1].add(ed, 1, gui.EXPAND + gui.ALL, 4)
+pgView[1].add(lblView, gui.NONE, gui.NONE, gui.PAD_M)
+pgView[1].add(vs, gui.STRETCH, gui.EXPAND, gui.PAD_S)
+hwSizer.add(hwEd, gui.STRETCH, gui.EXPAND)
+hw.setSizer(hwSizer)
+mdSizer.add(md, gui.STRETCH, gui.EXPAND)
+mdHost.setSizer(mdSizer)
+pgView[1].add(ed, gui.STRETCH, gui.EXPAND, gui.PAD_S)
 
 // ---------------------------------------------------------------------
 // 14. Page: Scrolled window + grid sizer
 // ---------------------------------------------------------------------
 
 pgScroll = newPage("Scroll")
-pgScroll[1].add(gui.label(pgScroll[0], "A scrolled window hosting a 3x4 grid sizer of buttons."), 0, gui.ALL, 8)
 
+// panel + sizer. The grid sits in a vertical box sizer between two stretch
+// spacers, so it keeps its natural size and stays centred: without them the
+// scrolled window would stretch the grid across the whole client area (huge
+// gaps, nothing to scroll). setScrollRate makes the scrollbars appear once
+// the window is smaller than the grid.
 sw = gui.scrolledWindow(pgScroll[0])
 gs = gui.gridSizer(3, 4)
-sw.setSizer(gs)
+sws = gui.boxSizer("vertical")
+sw.setSizer(sws)
+sws.addStretchSpacer()
+sws.add(gs, gui.NONE, gui.ALIGN_CENTER, gui.PAD_M)
+sws.addStretchSpacer()
+sw.setScrollRate(10, 10)
+
+// widgets
+lblScroll = gui.label(pgScroll[0], "A scrolled window hosting a 3x4 grid sizer of buttons. The grid keeps its natural size; make the window smaller to see the scrollbars.")
+gridBtns = []
 for i in range(1, 12)
     b = gui.button(sw, "Button " + i)
-    gs.add(b, 0, gui.ALL, 6)
+    gridBtns = gridBtns + [b]
+end for
+
+// layout
+pgScroll[1].add(lblScroll, gui.NONE, gui.NONE, gui.PAD_M)
+pgScroll[1].add(sw, gui.STRETCH, gui.EXPAND, gui.PAD_M)
+for b in gridBtns
+    gs.add(b, gui.NONE, gui.NONE, gui.PAD_S)
+end for
+
+// handlers
+for b in gridBtns
     b.onClick(function()
         say("grid button clicked")
     end function)
 end for
-pgScroll[1].add(sw, 1, gui.EXPAND + gui.ALL, 8)
 
 // ---------------------------------------------------------------------
 // 15. Page: Spreadsheet
 // ---------------------------------------------------------------------
 
 pgGrid = newPage("Spreadsheet")
-pgGrid[1].add(gui.label(pgGrid[0], "A spreadsheet grid (gui.grid / gui.spreadsheet). Edit cells to fire change events."), 0, gui.ALL, 8)
 
+// widget
 gr = gui.grid(pgGrid[0], 6, 4)
+lblGrid = gui.label(pgGrid[0], "A spreadsheet grid (gui.grid / gui.spreadsheet). Edit cells to fire change events.")
+
+// layout
+pgGrid[1].add(lblGrid, gui.NONE, gui.NONE, gui.PAD_M)
+pgGrid[1].add(gr, gui.STRETCH, gui.EXPAND, gui.PAD_S)
+
+// configuration
 gr.setColLabel(0, "Item")
 gr.setColLabel(1, "Qty")
 gr.setColLabel(2, "Price")
@@ -544,7 +649,6 @@ gr.setCell(1, 1, "1")
 gr.setCell(1, 2, "2.80")
 gr.setCellColour(0, 0, 255, 250, 205)
 gr.setEditable(1)
-pgGrid[1].add(gr, 1, gui.EXPAND + gui.ALL, 4)
 
 // ---------------------------------------------------------------------
 // 16. Run
