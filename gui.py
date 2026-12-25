@@ -1690,9 +1690,9 @@ class MSChoice(MSWidget):
         else:
             self._wx.SetStringSelection(as_str(v))
 
-    onChange = onSelect
-
     def onSelect(self, fn):     self._bind_evt(wx.EVT_CHOICE, "selectChoice", fn)
+
+    onChange = onSelect
 
 
 class MSComboBox(MSWidget):
